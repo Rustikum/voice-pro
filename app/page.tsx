@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useRef, useState } from "react";
@@ -36,8 +35,11 @@ type SpeechWindow = Window & {
 
 type RecordingMode = "idle" | "listening" | "paused";
 
-// Обработка голосовых команд
+const TEXT_STORAGE_KEY = "voice-pro:text";
+const MAX_RESTART_ATTEMPTS = 5;
+const RESTART_DELAY_MS = 250;
 
+// Обработка голосовых команд
 function formatSpeechCommands(value: string) {
   let result = value;
 
@@ -61,7 +63,8 @@ function formatSpeechCommands(value: string) {
   }
 
   result = result.replace(/[ \t]+([,.;:!?])/g, "$1");
-  result = result.replace(/([,;:!?])(?=\S)/g, "$1 ");
+  // Пробел после знака ставим только перед буквой, чтобы не портить «1,5»
+  result = result.replace(/([,;:!?])(?=[А-Яа-яЁёA-Za-z])/g, "$1 ");
   result = result.replace(/[ \t]{2,}/g, " ");
   result = result.replace(/^[ \t]+/gm, "");
 
@@ -83,27 +86,57 @@ export default function Home() {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const textRef = useRef("");
   const processedIndexesRef = useRef<Set<number>>(new Set());
+  const shouldListenRef = useRef(false);
+  const restartAttemptsRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
-  // Синхронизируем текст с ref
+  // Синхронизация текста с ref + сохранение в localStorage
   const updateText = (value: string) => {
     textRef.current = value;
     setText(value);
+    setCopied(false);
+
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(TEXT_STORAGE_KEY, value);
+      } catch {
+        // localStorage может быть недоступен (приватный режим, квота)
+      }
+    }
   };
 
-  // Освобождаем микрофон при закрытии страницы
+  // Загрузка сохранённого текста при монтировании
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(TEXT_STORAGE_KEY);
+      if (saved) {
+        textRef.current = saved;
+        setText(saved);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Освобождение микрофона и таймера при размонтировании
   useEffect(() => {
     return () => {
-      recognitionRef.current?.abort();
+      shouldListenRef.current = false;
+      const current = recognitionRef.current;
+      recognitionRef.current = null;
+      current?.abort();
+
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
     };
   }, []);
 
   // Запуск новой сессии распознавания
   const startRecording = (initialText?: string) => {
     const speechWindow = window as SpeechWindow;
-
     const SpeechRecognition =
-      speechWindow.SpeechRecognition ||
-      speechWindow.webkitSpeechRecognition;
+      speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
       setError(
@@ -111,6 +144,11 @@ export default function Home() {
       );
       return;
     }
+
+    // Останавливаем предыдущую сессию, чтобы избежать гонок событий
+    const previous = recognitionRef.current;
+    recognitionRef.current = null;
+    previous?.abort();
 
     setError("");
     setCopied(false);
@@ -121,6 +159,8 @@ export default function Home() {
     }
 
     processedIndexesRef.current = new Set();
+    shouldListenRef.current = true;
+    restartAttemptsRef.current = 0;
 
     try {
       const recognition = new SpeechRecognition();
@@ -130,6 +170,10 @@ export default function Home() {
       recognition.interimResults = true;
 
       recognition.onresult = (event) => {
+        if (recognitionRef.current !== recognition) return;
+
+        restartAttemptsRef.current = 0;
+
         let interimText = "";
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -160,23 +204,66 @@ export default function Home() {
       };
 
       recognition.onerror = (event) => {
+        if (recognitionRef.current !== recognition) return;
+
         if (event.error === "not-allowed") {
+          shouldListenRef.current = false;
           setError("Разрешите доступ к микрофону в настройках браузера.");
-        } else if (event.error === "no-speech") {
-          setError("Речь не обнаружена. Попробуйте говорить чуть громче.");
-        } else if (event.error === "audio-capture") {
+          return;
+        }
+
+        if (event.error === "audio-capture") {
+          shouldListenRef.current = false;
           setError("Микрофон не найден или занят другой программой.");
-        } else if (event.error !== "aborted") {
+          return;
+        }
+
+        if (event.error === "service-not-allowed") {
+          shouldListenRef.current = false;
+          setError("Служба распознавания недоступна в этом браузере.");
+          return;
+        }
+
+        if (event.error === "no-speech") {
+          // Штатная тишина — не ошибка, авто-перезапуск продолжит слушать
+          return;
+        }
+
+        if (event.error === "aborted") {
+          return;
+        }
+
+        if (event.error === "network") {
+          setError("Проблема с сетью. Проверьте подключение.");
+        } else {
           setError(`Ошибка распознавания: ${event.error}`);
         }
+
+        restartAttemptsRef.current += 1;
       };
 
       recognition.onend = () => {
+        if (recognitionRef.current !== recognition) return;
+
+        recognitionRef.current = null;
         setInterim("");
 
-        if (recognitionRef.current === recognition) {
-          recognitionRef.current = null;
+        if (shouldListenRef.current) {
+          if (restartAttemptsRef.current >= MAX_RESTART_ATTEMPTS) {
+            shouldListenRef.current = false;
+            setMode("idle");
+            setError(
+              "Распознавание прервалось. Нажмите «Начать диктовку» ещё раз."
+            );
+            return;
+          }
 
+          window.setTimeout(() => {
+            if (shouldListenRef.current && !recognitionRef.current) {
+              startRecording();
+            }
+          }, RESTART_DELAY_MS);
+        } else {
           setMode((currentMode) =>
             currentMode === "listening" ? "idle" : currentMode
           );
@@ -188,6 +275,7 @@ export default function Home() {
 
       setMode("listening");
     } catch {
+      shouldListenRef.current = false;
       setError("Не удалось запустить микрофон. Попробуйте ещё раз.");
       setMode("idle");
     }
@@ -195,6 +283,7 @@ export default function Home() {
 
   // Пауза
   const pauseRecording = () => {
+    shouldListenRef.current = false;
     setMode("paused");
     setInterim("");
     recognitionRef.current?.stop();
@@ -207,6 +296,7 @@ export default function Home() {
 
   // Завершение записи
   const finishRecording = () => {
+    shouldListenRef.current = false;
     setMode("idle");
     setInterim("");
     recognitionRef.current?.stop();
@@ -214,23 +304,12 @@ export default function Home() {
 
   // Новая запись с очисткой текста
   const newRecording = () => {
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-
-    processedIndexesRef.current = new Set();
-
-    updateText("");
-    setInterim("");
-    setError("");
-    setCopied(false);
-
     startRecording("");
   };
 
   // Ручное редактирование
   const handleTextChange = (value: string) => {
     updateText(value);
-    setCopied(false);
   };
 
   // Копирование текста
@@ -241,7 +320,11 @@ export default function Home() {
       await navigator.clipboard.writeText(text);
       setCopied(true);
 
-      setTimeout(() => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+
+      copyTimerRef.current = window.setTimeout(() => {
         setCopied(false);
       }, 1800);
     } catch {
@@ -251,8 +334,11 @@ export default function Home() {
 
   // Очистка редактора
   const clearText = () => {
-    recognitionRef.current?.abort();
+    shouldListenRef.current = false;
+
+    const current = recognitionRef.current;
     recognitionRef.current = null;
+    current?.abort();
 
     processedIndexesRef.current = new Set();
 
@@ -265,9 +351,7 @@ export default function Home() {
 
   const characterCount = text.length;
 
-  const wordCount = text.trim()
-    ? text.trim().split(/\s+/).length
-    : 0;
+  const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0;
 
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-slate-900">
@@ -292,9 +376,7 @@ export default function Home() {
               <h1 className="text-xl font-bold tracking-tight">
                 Voice <span className="text-blue-600">Pro</span>
               </h1>
-              <p className="text-xs text-slate-500">
-                Голосовой ввод текста
-              </p>
+              <p className="text-xs text-slate-500">Голосовой ввод текста</p>
             </div>
           </div>
 
@@ -317,8 +399,8 @@ export default function Home() {
           </h2>
 
           <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-slate-500 sm:text-base">
-            Надиктуйте текст, отредактируйте его и скопируйте
-            готовый результат.
+            Надиктуйте текст, отредактируйте его и скопируйте готовый
+            результат.
           </p>
         </div>
 
@@ -346,13 +428,16 @@ export default function Home() {
             />
 
             {interim && (
-              <p className="mt-2 text-sm text-blue-500">
+              <p className="mt-2 text-sm text-blue-500" aria-live="polite">
                 {interim}
               </p>
             )}
 
             {error && (
-              <div className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">
+              <div
+                className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600"
+                role="alert"
+              >
                 {error}
               </div>
             )}
@@ -452,9 +537,7 @@ export default function Home() {
               key={number}
               className="rounded-2xl border border-slate-200 bg-white p-5"
             >
-              <span className="text-xs font-bold text-blue-600">
-                {number}
-              </span>
+              <span className="text-xs font-bold text-blue-600">{number}</span>
 
               <h3 className="mt-2 font-semibold">{title}</h3>
 
