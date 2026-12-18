@@ -9,12 +9,23 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@tiptap/extension-color": "^3.35.2",
+    "@tiptap/extension-highlight": "^3.35.2",
+    "@tiptap/extension-text-style": "^3.35.2",
+    "@tiptap/extension-underline": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "docx": "^9.16.2",
+    "html2pdf.js": "^0.14.0",
+    "jspdf": "^4.2.1",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/html2pdf.js": "^0.10.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
