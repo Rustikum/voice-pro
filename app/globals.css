@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   --background: #f5f6fb;
@@ -64,4 +65,13 @@ body {
 
 .voice-editor::-webkit-scrollbar-track {
   background: transparent;
+}
+.dark .voice-editor:empty::before {
+  color: #64748b;
+}
+
+.dark .voice-editor::selection,
+.dark .voice-editor *::selection {
+  background-color: #4338ca;
+  color: #e0e7ff;
 }
