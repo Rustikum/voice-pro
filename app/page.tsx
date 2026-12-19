@@ -1056,7 +1056,7 @@ function formatSpeechCommands(value: string) {
   result = result.replace(/^[ \t]+/gm, "");
 
   result = result.replace(
-    /(^|[.!?]\s+|\n+)([а-яё])/g,
+    /(^|[.!?]\s+|\n+)([а-яёa-z])/g,
     (_, prefix, letter) => prefix + letter.toUpperCase()
   );
 
@@ -1136,10 +1136,14 @@ export default function Home() {
   const [isBoldActive, setIsBoldActive] = useState(false);
   const [isUnderlineActive, setIsUnderlineActive] = useState(false);
 
+  const [recognitionLang, setRecognitionLang] = useState<"ru-RU" | "en-US">(
+    "ru-RU"
+  );
   const [editorFontSize, setEditorFontSize] = useState(16);
   const [isDarkTheme, setIsDarkTheme] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const recognitionLangRef = useRef<"ru-RU" | "en-US">("ru-RU");
   const documentsRef = useRef<DocumentItem[]>([]);
   const activeDocumentIdRef = useRef("");
   const shouldListenRef = useRef(false);
@@ -1578,7 +1582,7 @@ export default function Home() {
     try {
       const recognition = new SpeechRecognition();
 
-      recognition.lang = "ru-RU";
+      recognition.lang = recognitionLangRef.current;
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
@@ -1720,6 +1724,36 @@ export default function Home() {
     setInterim("");
 
     recognitionRef.current?.stop();
+  };
+
+  // Смена языка диктовки. Если идёт запись — аккуратно перезапускаем.
+  const handleLanguageChange = (newLang: "ru-RU" | "en-US") => {
+    recognitionLangRef.current = newLang;
+    setRecognitionLang(newLang);
+
+    if (recognitionRef.current) {
+      const wasListening = shouldListenRef.current;
+
+      // Глушим onend, чтобы он не перезапустился со старым языком
+      shouldListenRef.current = false;
+
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
+
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+
+      if (wasListening) {
+        restartTimerRef.current = window.setTimeout(() => {
+          restartTimerRef.current = null;
+          shouldListenRef.current = true;
+          restartAttemptsRef.current = 0;
+          launchRecognition();
+        }, 150);
+      }
+    }
   };
 
   const addDocument = () => {
@@ -2233,13 +2267,13 @@ export default function Home() {
             </div>
 
             <div className="min-w-0">
-              <h1 className="truncate text-[14px] font-semibold tracking-tight text-slate-900 sm:text-[15px] dark:text-slate-100">
-                Voice <span className="text-indigo-600 dark:text-indigo-400">Pro</span>
-              </h1>
-              <p className="truncate text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
-                Голосовой ввод и редактор
-              </p>
-            </div>
+  <h1 className="truncate text-[14px] font-semibold tracking-tight text-slate-900 sm:text-[15px] dark:text-slate-100">
+    Voice <span className="text-indigo-600 dark:text-indigo-400">Pro</span> Online
+  </h1>
+  <p className="truncate text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
+    Голосовой ввод и редактор
+  </p>
+</div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -2395,6 +2429,21 @@ export default function Home() {
               aria-label="Оформление текста и знаки препинания"
               className="flex flex-wrap items-center gap-1 border-b border-slate-900/[0.05] px-3 py-2 sm:px-6 dark:border-slate-800"
             >
+              <select
+                value={recognitionLang}
+                onChange={(event) =>
+                  handleLanguageChange(event.target.value as "ru-RU" | "en-US")
+                }
+                title="Язык распознавания речи"
+                aria-label="Язык распознавания речи"
+                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 outline-none transition hover:border-indigo-200 sm:h-8 sm:px-2 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="ru-RU">RU</option>
+                <option value="en-US">EN</option>
+              </select>
+
+              <Divider />
+
               <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline dark:text-slate-500">
                 Формат
               </span>
@@ -2637,7 +2686,7 @@ export default function Home() {
         </div>
 
         <footer className="mt-5 text-center text-[10px] text-slate-400 sm:mt-6 dark:text-slate-500">
-          Voice Pro © 2026 · Тексты хранятся локально в вашем браузере
+          Voice Pro Online © 2026 · Тексты хранятся локально в вашем браузере
         </footer>
       </section>
 

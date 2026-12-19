@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Voice Pro — голосовой ввод текста",
+  title: "VoicePro Online — голосовой ввод текста",
   description:
     "Надиктуйте текст, отредактируйте его и скопируйте готовый результат.",
 };

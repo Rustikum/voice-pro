@@ -1,12 +1,23 @@
+
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Создаём статическую версию сайта
+  output: "export",
+
+  // Отключаем функции, несовместимые со статическим экспортом
+  cacheComponents: false,
+  partialPrefetching: false,
+
+  // Отключаем серверную оптимизацию изображений
+  images: {
+    unoptimized: true,
+  },
+
   experimental: {
     agentFeedback: true,
   },
-  cacheComponents: true,
-  partialPrefetching: true,
+
   turbopack: {
     rules: {
       "*.css": {
