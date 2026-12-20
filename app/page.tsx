@@ -1112,11 +1112,81 @@ function ToolButton({
 const GHOST_BUTTON =
   "inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100";
 
-export default function Home() {
-  const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [activeDocumentId, setActiveDocumentId] = useState("");
-  const [loaded, setLoaded] = useState(false);
+function loadInitialDocuments(): {
+  documents: DocumentItem[];
+  activeId: string;
+} {
+  if (typeof window === "undefined") {
+    return { documents: [], activeId: "" };
+  }
 
+  try {
+    const savedDocuments = localStorage.getItem(STORAGE_KEY);
+    const savedActiveId = localStorage.getItem(ACTIVE_DOCUMENT_KEY);
+
+    let parsedDocuments: DocumentItem[] = [];
+
+    if (savedDocuments) {
+      const parsed = JSON.parse(savedDocuments);
+
+      if (Array.isArray(parsed)) {
+        parsedDocuments = (parsed as StoredDocument[])
+          .filter(
+            (item) =>
+              item &&
+              typeof item.id === "string" &&
+              typeof item.title === "string"
+          )
+          .map((item) => {
+            const rawContent =
+              typeof item.content === "string" ? item.content : "";
+            const content = looksLikeHtml(rawContent)
+              ? rawContent
+              : plainTextToHtml(rawContent);
+
+            return {
+              id: item.id as string,
+              title: item.title as string,
+              content,
+              text: htmlToPlainText(content),
+              updatedAt:
+                typeof item.updatedAt === "number" && item.updatedAt > 0
+                  ? item.updatedAt
+                  : Date.now(),
+            };
+          });
+      }
+    }
+
+    if (parsedDocuments.length === 0) {
+      parsedDocuments = [createDocument()];
+    }
+
+    const selectedDocument = parsedDocuments.find(
+      (document) => document.id === savedActiveId
+    );
+
+    const selectedId = selectedDocument
+      ? selectedDocument.id
+      : parsedDocuments[0].id;
+
+    return { documents: parsedDocuments, activeId: selectedId };
+  } catch {
+    const firstDocument = createDocument();
+    return { documents: [firstDocument], activeId: firstDocument.id };
+  }
+}
+
+export default function Home() {
+  // Documents are restored from localStorage during the first client render
+  // (lazy state init) instead of an effect, which avoids cascading renders.
+  const [initialState] = useState(() => loadInitialDocuments());
+  const [documents, setDocuments] = useState<DocumentItem[]>(
+    initialState.documents
+  );
+  const [activeDocumentId, setActiveDocumentId] = useState(
+    initialState.activeId
+  );
   const [interim, setInterim] = useState("");
   const [mode, setMode] = useState<RecordingMode>("idle");
   const [error, setError] = useState("");
@@ -1140,12 +1210,23 @@ export default function Home() {
     "ru-RU"
   );
   const [editorFontSize, setEditorFontSize] = useState(16);
-  const [isDarkTheme, setIsDarkTheme] = useState(false);
+  // Lazy init reads localStorage during the first client render only, so the
+  // initial state matches what the pre-hydration inline script already applied.
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === "dark";
+    } catch {
+      return false;
+    }
+  });
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const recognitionLangRef = useRef<"ru-RU" | "en-US">("ru-RU");
-  const documentsRef = useRef<DocumentItem[]>([]);
-  const activeDocumentIdRef = useRef("");
+  // Initialized from the same lazy-loaded state so refs and state stay in sync
+  // from the very first render (previously done inside a mount effect).
+  const documentsRef = useRef<DocumentItem[]>(initialState.documents);
+  const activeDocumentIdRef = useRef(initialState.activeId);
   const shouldListenRef = useRef(false);
   const restartAttemptsRef = useRef(0);
   const processedIndexesRef = useRef<Set<number>>(new Set());
@@ -1384,8 +1465,8 @@ export default function Home() {
 
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme === "dark") {
-  window.setTimeout(() => setIsDarkTheme(true), 0);
-}
+        setIsDarkTheme(true);
+      }
 
       let parsedDocuments: DocumentItem[] = [];
 
@@ -1473,7 +1554,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!isBrowser) return;
 
     const editor = editorRef.current;
     if (!editor) return;
@@ -1490,10 +1571,10 @@ export default function Home() {
     lastRangeRef.current = null;
     setFormatBackup(null);
     setFormatMessage("");
-  }, [activeDocumentId, loaded]);
+  }, [activeDocumentId]);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!isBrowser) return;
 
     const timer = window.setTimeout(() => {
       try {
@@ -1505,7 +1586,7 @@ export default function Home() {
     }, SAVE_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [documents, activeDocumentId, loaded]);
+  }, [documents, activeDocumentId]);
 
   useEffect(() => {
     const flush = () => {
@@ -2229,7 +2310,7 @@ export default function Home() {
 
   const wordCount = plainText.trim() ? plainText.trim().split(/\s+/).length : 0;
 
-  if (!loaded) {
+  if (!isBrowser) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#f5f6fb] text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
         <div className="flex items-center gap-3">
