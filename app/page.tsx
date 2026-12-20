@@ -16,9 +16,7 @@ import {
 type DocumentItem = {
   id: string;
   title: string;
-  /** HTML редактора: хранит жирный, подчёркивание и цветной маркер */
   content: string;
-  /** Плоский текст: счётчики, превью в списке, TXT и буфер обмена */
   text: string;
   updatedAt: number;
 };
@@ -71,6 +69,7 @@ type Rgb = { r: number; g: number; b: number };
 
 const STORAGE_KEY = "voice-pro:documents";
 const ACTIVE_DOCUMENT_KEY = "voice-pro:active-document";
+const THEME_STORAGE_KEY = "voice-pro:theme";
 const MAX_RESTART_ATTEMPTS = 8;
 const RESTART_DELAY_MS = 300;
 const SAVE_DELAY_MS = 350;
@@ -163,12 +162,10 @@ function escapeHtml(value: string) {
     .replace(/'/g, "&#039;");
 }
 
-/** Есть ли в строке настоящая HTML-разметка (а не просто текст со знаком «<»). */
 function looksLikeHtml(value: string) {
   return /<\/?[a-z][\w-]*(\s[^>]*)?\/?>/i.test(value);
 }
 
-/** Плоский текст -> HTML редактора: абзацы и переносы строк. */
 function plainTextToHtml(value: string) {
   const normalized = value.replace(/\r\n?/g, "\n");
   if (!normalized.trim()) return "";
@@ -225,10 +222,6 @@ function htmlToPlainText(html: string): string {
   return out.join("").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/**
- * Аккуратная расстановка пробелов и регистра без потери разметки.
- * Работает по текстовым узлам, поэтому жирный/подчёркивание/маркер остаются на месте.
- */
 function formatHtmlTextPreservingMarkup(html: string): string {
   if (typeof document === "undefined") return html;
 
@@ -250,7 +243,6 @@ function formatHtmlTextPreservingMarkup(html: string): string {
     value = value.replace(/\r\n/g, "\n");
     value = value.replace(/[ \t]+/g, " ");
     value = value.replace(/[ \t]+([,.;:!?])/g, "$1");
-    // Не разрываем числа вроде 12:30 или 3,14
     value = value.replace(/([,;:!?])(?=[^\s\d])/g, "$1 ");
     value = value.replace(/([.!?])(?=[А-Яа-яЁёA-Za-z])/g, "$1 ");
     value = value.toLowerCase();
@@ -414,7 +406,10 @@ function findColoredAncestor(
     node.nodeType === Node.TEXT_NODE ? node.parentNode : node;
 
   while (current && current !== editor) {
-    if (current.nodeType === Node.ELEMENT_NODE && hasBackground(current as Element, target)) {
+    if (
+      current.nodeType === Node.ELEMENT_NODE &&
+      hasBackground(current as Element, target)
+    ) {
       return current as HTMLElement;
     }
     current = current.parentNode;
@@ -423,7 +418,6 @@ function findColoredAncestor(
   return null;
 }
 
-/** Снимает указанный фон с элементов фрагмента (лишние пустые span разворачивает). */
 function stripBackground(root: Node, target: Rgb) {
   const elements: HTMLElement[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
@@ -455,7 +449,6 @@ function stripBackground(root: Node, target: Rgb) {
   }
 }
 
-/** Убирает пустые span-обёртки, оставшиеся после разрезания выделения. */
 function dropEmptySpans(root: Node) {
   if (!(root instanceof HTMLElement)) return;
 
@@ -466,10 +459,6 @@ function dropEmptySpans(root: Node) {
   });
 }
 
-/**
- * Снимает выделение цветом только с выделенного куска:
- * режет родительский span на «до / выделение / после».
- */
 function removeHighlightFromRange(
   range: Range,
   editor: HTMLElement,
@@ -477,7 +466,10 @@ function removeHighlightFromRange(
 ) {
   const element = findColoredAncestor(range.startContainer, editor, target);
   if (!element) return false;
-  if (!element.contains(range.startContainer) || !element.contains(range.endContainer)) {
+  if (
+    !element.contains(range.startContainer) ||
+    !element.contains(range.endContainer)
+  ) {
     return false;
   }
 
@@ -526,7 +518,6 @@ function removeHighlightFromRange(
   return true;
 }
 
-/** Запасной вариант, если браузер не умеет execCommand("hiliteColor"). */
 function wrapRangeWithBackground(range: Range, hex: string) {
   const span = document.createElement("span");
   span.style.backgroundColor = hex;
@@ -710,7 +701,6 @@ function htmlToDocxParagraphs(html: string): Paragraph[] {
   return paragraphs;
 }
 
-/** Безопасный вызов устаревшего execCommand (в некоторых окружениях его нет). */
 function execCommand(command: string, value?: string) {
   try {
     if (typeof document.execCommand !== "function") return false;
@@ -732,7 +722,6 @@ function triggerDownload(url: string, filename: string) {
 
 /* ------------------- Числа: «двадцать один» -> 21 -------------------- */
 
-/** Количественные числительные (без буквы ё — она нормализуется при поиске). */
 const NUMBER_WORD_BASE: Record<string, number> = {
   ноль: 0,
   нуль: 0,
@@ -852,7 +841,6 @@ const NUMBER_WORD_BASE: Record<string, number> = {
   миллиарде: 1000000000,
 };
 
-/** Основы порядковых числительных: первый, второго, двадцатый, сотый… */
 const ORDINAL_STEMS: Record<string, number> = {
   перв: 1,
   втор: 2,
@@ -894,7 +882,6 @@ const ORDINAL_STEMS: Record<string, number> = {
   миллионн: 1000000,
 };
 
-/** Только единственное число, чтобы «во-первых» и «в первых» не превращались в цифры. */
 const ORDINAL_ENDINGS = [
   "ый",
   "ий",
@@ -963,7 +950,6 @@ function normalizeRuWord(word: string) {
   return word.toLowerCase().replace(/ё/g, "е");
 }
 
-// Преобразование числительных в цифры
 function convertRussianNumberWordsToDigits(value: string) {
   const tokens = [...value.matchAll(/[а-яё]+/gi)];
 
@@ -1007,7 +993,6 @@ function convertRussianNumberWordsToDigits(value: string) {
       }
 
       if (isScale(tokenWord)) {
-        // «две тысячи» = 2 * 1000, а не 2 + 1000
         total += (group || 1) * NUMBER_SCALES[tokenWord];
         group = 0;
       } else if (isNumberWord(tokenWord)) {
@@ -1035,7 +1020,6 @@ function convertRussianNumberWordsToDigits(value: string) {
   return result + value.slice(lastIndex);
 }
 
-// Обработка голосовых команд
 function formatSpeechCommands(value: string) {
   let result = convertRussianNumberWordsToDigits(value);
 
@@ -1072,18 +1056,22 @@ function formatSpeechCommands(value: string) {
   result = result.replace(/^[ \t]+/gm, "");
 
   result = result.replace(
-    /(^|[.!?]\s+|\n+)([а-яё])/g,
+    /(^|[.!?]\s+|\n+)([а-яёa-z])/g,
     (_, prefix, letter) => prefix + letter.toUpperCase()
   );
 
-  // Не используем trim(), чтобы не потерять переносы строк
   return result.replace(/^[ \t]+|[ \t]+$/g, "");
 }
 
 /* ---------------------------- UI-элементы ---------------------------- */
 
 function Divider() {
-  return <span aria-hidden className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />;
+  return (
+    <span
+      aria-hidden
+      className="mx-0.5 hidden h-5 w-px bg-slate-200 sm:block dark:bg-slate-700"
+    />
+  );
 }
 
 function ToolButton({
@@ -1110,10 +1098,10 @@ function ToolButton({
       disabled={disabled}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={`inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-xl px-2.5 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:min-w-9 sm:px-2.5 sm:text-[12.5px] ${
         active
-          ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
-          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/30"
+          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
       }`}
     >
       {children}
@@ -1122,13 +1110,83 @@ function ToolButton({
 }
 
 const GHOST_BUTTON =
-  "inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40";
+  "inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100";
+
+function loadInitialDocuments(): {
+  documents: DocumentItem[];
+  activeId: string;
+} {
+  if (typeof window === "undefined") {
+    return { documents: [], activeId: "" };
+  }
+
+  try {
+    const savedDocuments = localStorage.getItem(STORAGE_KEY);
+    const savedActiveId = localStorage.getItem(ACTIVE_DOCUMENT_KEY);
+
+    let parsedDocuments: DocumentItem[] = [];
+
+    if (savedDocuments) {
+      const parsed = JSON.parse(savedDocuments);
+
+      if (Array.isArray(parsed)) {
+        parsedDocuments = (parsed as StoredDocument[])
+          .filter(
+            (item) =>
+              item &&
+              typeof item.id === "string" &&
+              typeof item.title === "string"
+          )
+          .map((item) => {
+            const rawContent =
+              typeof item.content === "string" ? item.content : "";
+            const content = looksLikeHtml(rawContent)
+              ? rawContent
+              : plainTextToHtml(rawContent);
+
+            return {
+              id: item.id as string,
+              title: item.title as string,
+              content,
+              text: htmlToPlainText(content),
+              updatedAt:
+                typeof item.updatedAt === "number" && item.updatedAt > 0
+                  ? item.updatedAt
+                  : Date.now(),
+            };
+          });
+      }
+    }
+
+    if (parsedDocuments.length === 0) {
+      parsedDocuments = [createDocument()];
+    }
+
+    const selectedDocument = parsedDocuments.find(
+      (document) => document.id === savedActiveId
+    );
+
+    const selectedId = selectedDocument
+      ? selectedDocument.id
+      : parsedDocuments[0].id;
+
+    return { documents: parsedDocuments, activeId: selectedId };
+  } catch {
+    const firstDocument = createDocument();
+    return { documents: [firstDocument], activeId: firstDocument.id };
+  }
+}
 
 export default function Home() {
-  const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [activeDocumentId, setActiveDocumentId] = useState("");
-  const [loaded, setLoaded] = useState(false);
-
+  // Documents are restored from localStorage during the first client render
+  // (lazy state init) instead of an effect, which avoids cascading renders.
+  const [initialState] = useState(() => loadInitialDocuments());
+  const [documents, setDocuments] = useState<DocumentItem[]>(
+    initialState.documents
+  );
+  const [activeDocumentId, setActiveDocumentId] = useState(
+    initialState.activeId
+  );
   const [interim, setInterim] = useState("");
   const [mode, setMode] = useState<RecordingMode>("idle");
   const [error, setError] = useState("");
@@ -1142,14 +1200,33 @@ export default function Home() {
 
   const [showCommandHints, setShowCommandHints] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isToolbarOpen, setIsToolbarOpen] = useState(true);
 
   const [plainText, setPlainText] = useState("");
   const [isBoldActive, setIsBoldActive] = useState(false);
   const [isUnderlineActive, setIsUnderlineActive] = useState(false);
 
+  const [recognitionLang, setRecognitionLang] = useState<"ru-RU" | "en-US">(
+    "ru-RU"
+  );
+  const [editorFontSize, setEditorFontSize] = useState(16);
+  // Lazy init reads localStorage during the first client render only, so the
+  // initial state matches what the pre-hydration inline script already applied.
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === "dark";
+    } catch {
+      return false;
+    }
+  });
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const documentsRef = useRef<DocumentItem[]>([]);
-  const activeDocumentIdRef = useRef("");
+  const recognitionLangRef = useRef<"ru-RU" | "en-US">("ru-RU");
+  // Initialized from the same lazy-loaded state so refs and state stay in sync
+  // from the very first render (previously done inside a mount effect).
+  const documentsRef = useRef<DocumentItem[]>(initialState.documents);
+  const activeDocumentIdRef = useRef(initialState.activeId);
   const shouldListenRef = useRef(false);
   const restartAttemptsRef = useRef(0);
   const processedIndexesRef = useRef<Set<number>>(new Set());
@@ -1167,7 +1244,6 @@ export default function Home() {
     setDocuments(next);
   };
 
-  // Синхронизация состояния редактора
   const syncEditorToState = () => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -1188,7 +1264,6 @@ export default function Home() {
     );
   };
 
-  // Курсор в конец редактора
   const placeCaretAtEnd = () => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -1208,7 +1283,6 @@ export default function Home() {
     lastRangeRef.current = range.cloneRange();
   };
 
-  // Фокус с сохранением выделения
   const focusEditorPreserveSelection = () => {
     const editor = editorRef.current;
     if (!editor) return null;
@@ -1230,8 +1304,11 @@ export default function Home() {
     return editor;
   };
 
-  // Вставка текста в позицию курсора / вместо выделения
-  const insertTextAtSelection = (docId: string, value: string, addSpacing: boolean) => {
+  const insertTextAtSelection = (
+    docId: string,
+    value: string,
+    addSpacing: boolean
+  ) => {
     if (!value) return;
 
     const editor = editorRef.current;
@@ -1297,7 +1374,6 @@ export default function Home() {
       selection.addRange(range);
     }
 
-    // Родная вставка сохраняет историю отмены (Ctrl+Z) и корректно двигает курсор
     const inserted = execCommand("insertText", insertion);
 
     if (!inserted) {
@@ -1323,16 +1399,39 @@ export default function Home() {
     syncEditorToState();
     setFormatBackup(null);
     setFormatMessage("");
+
+    // Автопрокрутка к курсору после вставки
+    requestAnimationFrame(() => {
+      const currentSelection = window.getSelection();
+      if (!currentSelection || currentSelection.rangeCount === 0) return;
+
+      const currentRange = currentSelection.getRangeAt(0);
+      let rect = currentRange.getBoundingClientRect();
+
+      // Для коллапсированного range в части браузеров rect может быть нулевым
+      if (rect.height === 0) {
+        const parentEl = currentRange.startContainer.parentElement;
+        if (parentEl) {
+          rect = parentEl.getBoundingClientRect();
+        }
+      }
+
+      const editorRect = editor.getBoundingClientRect();
+
+      if (rect.bottom > editorRect.bottom - 24) {
+        editor.scrollTop = editor.scrollHeight;
+      } else if (rect.top < editorRect.top + 24 && rect.top > 0) {
+        editor.scrollTop = Math.max(0, editor.scrollTop - 40);
+      }
+    });
   };
 
-  // Ввод в редакторе
   const handleEditorInput = () => {
     syncEditorToState();
     setFormatBackup(null);
     setFormatMessage("");
   };
 
-  // Слежение за выделением внутри редактора
   useEffect(() => {
     const handleSelectionChange = () => {
       const editor = editorRef.current;
@@ -1359,77 +1458,29 @@ export default function Home() {
       document.removeEventListener("selectionchange", handleSelectionChange);
   }, []);
 
-  // Загрузка документов (со миграцией старых плоских текстов в HTML)
   useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDarkTheme);
     try {
-      const savedDocuments = localStorage.getItem(STORAGE_KEY);
-      const savedActiveId = localStorage.getItem(ACTIVE_DOCUMENT_KEY);
-
-      let parsedDocuments: DocumentItem[] = [];
-
-      if (savedDocuments) {
-        const parsed = JSON.parse(savedDocuments);
-
-        if (Array.isArray(parsed)) {
-          parsedDocuments = (parsed as StoredDocument[])
-            .filter(
-              (item) =>
-                item && typeof item.id === "string" && typeof item.title === "string"
-            )
-            .map((item) => {
-              const rawContent =
-                typeof item.content === "string" ? item.content : "";
-              const content = looksLikeHtml(rawContent)
-                ? rawContent
-                : plainTextToHtml(rawContent);
-
-              return {
-                id: item.id as string,
-                title: item.title as string,
-                content,
-                text: htmlToPlainText(content),
-                updatedAt:
-                  typeof item.updatedAt === "number" && item.updatedAt > 0
-                    ? item.updatedAt
-                    : Date.now(),
-              };
-            });
-        }
-      }
-
-      if (parsedDocuments.length === 0) {
-        parsedDocuments = [createDocument()];
-      }
-
-      const selectedDocument = parsedDocuments.find(
-        (document) => document.id === savedActiveId
+      localStorage.setItem(
+        THEME_STORAGE_KEY,
+        isDarkTheme ? "dark" : "light"
       );
-
-      const selectedId = selectedDocument
-        ? selectedDocument.id
-        : parsedDocuments[0].id;
-
-      documentsRef.current = parsedDocuments;
-      activeDocumentIdRef.current = selectedId;
-
-      setDocuments(parsedDocuments);
-      setActiveDocumentId(selectedId);
     } catch {
-      const firstDocument = createDocument();
-
-      documentsRef.current = [firstDocument];
-      activeDocumentIdRef.current = firstDocument.id;
-
-      setDocuments([firstDocument]);
-      setActiveDocumentId(firstDocument.id);
+      // ignore
     }
+  }, [isDarkTheme]);
 
-    setLoaded(true);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // ignore
+      });
+    }
   }, []);
 
-  // Установка содержимого редактора при загрузке / смене документа
   useEffect(() => {
-    if (!loaded) return;
+    if (!isBrowser) return;
 
     const editor = editorRef.current;
     if (!editor) return;
@@ -1446,11 +1497,10 @@ export default function Home() {
     lastRangeRef.current = null;
     setFormatBackup(null);
     setFormatMessage("");
-  }, [activeDocumentId, loaded]);
+  }, [activeDocumentId]);
 
-  // Автосохранение (с задержкой, чтобы не писать в localStorage на каждый символ)
   useEffect(() => {
-    if (!loaded) return;
+    if (!isBrowser) return;
 
     const timer = window.setTimeout(() => {
       try {
@@ -1462,9 +1512,8 @@ export default function Home() {
     }, SAVE_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [documents, activeDocumentId, loaded]);
+  }, [documents, activeDocumentId]);
 
-  // Досохранить при уходе со страницы
   useEffect(() => {
     const flush = () => {
       try {
@@ -1488,7 +1537,6 @@ export default function Home() {
     };
   }, []);
 
-  // Очистка при закрытии
   useEffect(() => {
     return () => {
       shouldListenRef.current = false;
@@ -1506,7 +1554,6 @@ export default function Home() {
     };
   }, []);
 
-  // Закрытие модалки/сайдбара по Escape
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -1522,7 +1569,6 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [showCommandHints, isSidebarOpen]);
 
-  // Запуск распознавания
   const launchRecognition = () => {
     if (!shouldListenRef.current || recognitionRef.current) return;
 
@@ -1543,7 +1589,7 @@ export default function Home() {
     try {
       const recognition = new SpeechRecognition();
 
-      recognition.lang = "ru-RU";
+      recognition.lang = recognitionLangRef.current;
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
@@ -1556,7 +1602,6 @@ export default function Home() {
         if (recognitionRef.current !== recognition) return;
         if (activeDocumentIdRef.current !== recordingDocumentId) return;
 
-        // Любой результат (даже промежуточный) — значит связь жива
         restartAttemptsRef.current = 0;
 
         let interimText = "";
@@ -1688,7 +1733,36 @@ export default function Home() {
     recognitionRef.current?.stop();
   };
 
-  // Создание документа
+  // Смена языка диктовки. Если идёт запись — аккуратно перезапускаем.
+  const handleLanguageChange = (newLang: "ru-RU" | "en-US") => {
+    recognitionLangRef.current = newLang;
+    setRecognitionLang(newLang);
+
+    if (recognitionRef.current) {
+      const wasListening = shouldListenRef.current;
+
+      // Глушим onend, чтобы он не перезапустился со старым языком
+      shouldListenRef.current = false;
+
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
+
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+
+      if (wasListening) {
+        restartTimerRef.current = window.setTimeout(() => {
+          restartTimerRef.current = null;
+          shouldListenRef.current = true;
+          restartAttemptsRef.current = 0;
+          launchRecognition();
+        }, 150);
+      }
+    }
+  };
+
   const addDocument = () => {
     finishRecording();
 
@@ -1707,7 +1781,6 @@ export default function Home() {
     setIsSidebarOpen(false);
   };
 
-  // Переключение документа
   const selectDocument = (id: string) => {
     if (id === activeDocumentIdRef.current) {
       setIsSidebarOpen(false);
@@ -1758,7 +1831,6 @@ export default function Home() {
     setRenameValue("");
   };
 
-  // Удаление документа
   const deleteDocument = (document: DocumentItem) => {
     const confirmed = window.confirm(
       `Удалить документ «${document.title}»? Это действие нельзя отменить.`
@@ -1793,12 +1865,10 @@ export default function Home() {
     setFormatMessage("");
   };
 
-  // Вставка символа в место курсора
   const insertAtCursor = (value: string) => {
     insertTextAtSelection(activeDocumentIdRef.current, value, false);
   };
 
-  // Проверка выделения для форматирования
   const ensureSelectionRange = (): Range | null => {
     const editor = focusEditorPreserveSelection();
     if (!editor) return null;
@@ -1824,7 +1894,6 @@ export default function Home() {
     return range;
   };
 
-  // Команда форматирования (жирный / подчёркивание)
   const runFormatCommand = (command: "bold" | "underline") => {
     const range = ensureSelectionRange();
     if (!range) return;
@@ -1837,7 +1906,6 @@ export default function Home() {
     setFormatMessage("");
   };
 
-  // Выделение цветом (повторное нажатие тем же цветом снимает выделение)
   const applyHighlight = (hex: string) => {
     const range = ensureSelectionRange();
     if (!range) return;
@@ -1867,7 +1935,6 @@ export default function Home() {
     setFormatMessage("");
   };
 
-  // Форматирование всего текста с сохранением оформления
   const formatCurrentText = () => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -1889,7 +1956,6 @@ export default function Home() {
     setFormatMessage("Текст отформатирован.");
   };
 
-  // Отмена форматирования
   const undoFormatting = () => {
     if (formatBackup === null) return;
 
@@ -1903,7 +1969,6 @@ export default function Home() {
     placeCaretAtEnd();
   };
 
-  // Копирование
   const copyText = async () => {
     if (!plainText.trim()) return;
 
@@ -1923,7 +1988,6 @@ export default function Home() {
     }
   };
 
-  // Очистка текста
   const clearText = () => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -1942,7 +2006,6 @@ export default function Home() {
     placeCaretAtEnd();
   };
 
-  // Скачивание TXT
   const downloadText = () => {
     if (!activeDocument || !plainText.trim()) return;
 
@@ -1953,7 +2016,6 @@ export default function Home() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // Экспорт Word (сохраняет жирный, подчёркивание и цветной маркер)
   const downloadWord = async () => {
     if (!activeDocument) return;
 
@@ -1982,7 +2044,6 @@ export default function Home() {
     }
   };
 
-  // Экспорт PDF
   const downloadPdf = async () => {
     if (!activeDocument) return;
 
@@ -1991,6 +2052,7 @@ export default function Home() {
 
     if (!htmlToPlainText(htmlContent).trim()) return;
 
+    let overlay: HTMLDivElement | null = null;
     let container: HTMLDivElement | null = null;
 
     try {
@@ -2000,19 +2062,45 @@ export default function Home() {
         await document.fonts.ready;
       }
 
-      const module = await import("html2pdf.js");
-      const html2pdfFactory = ((module as unknown as { default?: unknown })
-        .default || module) as () => {
-        set: (options: Record<string, unknown>) => {
-          from: (element: HTMLElement) => {
-            save: () => Promise<void> | void;
-          };
-        };
-      };
+      const html2canvasModule = await import("html2canvas");
+      const html2canvas =
+        (html2canvasModule as unknown as { default?: unknown }).default ||
+        html2canvasModule;
+
+      const jsPDFModule = await import("jspdf");
+      const jsPDF =
+        (jsPDFModule as unknown as { jsPDF?: unknown }).jsPDF ||
+        (jsPDFModule as unknown as { default?: unknown }).default ||
+        jsPDFModule;
+
+      overlay = document.createElement("div");
+      overlay.style.position = "fixed";
+      overlay.style.inset = "0";
+      overlay.style.zIndex = "99999";
+      overlay.style.backgroundColor = "rgba(15, 23, 42, 0.45)";
+      overlay.style.display = "flex";
+      overlay.style.flexDirection = "column";
+      overlay.style.alignItems = "center";
+      overlay.style.justifyContent = "flex-start";
+      overlay.style.gap = "12px";
+      overlay.style.padding = "24px 16px";
+      overlay.style.overflow = "auto";
+
+      const caption = document.createElement("div");
+      caption.textContent = "Формируем PDF…";
+      caption.style.position = "sticky";
+      caption.style.top = "0";
+      caption.style.color = "#ffffff";
+      caption.style.fontSize = "13px";
+      caption.style.fontFamily = "Arial, sans-serif";
+      caption.style.padding = "6px 12px";
+      caption.style.borderRadius = "999px";
+      caption.style.backgroundColor = "rgba(15, 23, 42, 0.65)";
+      overlay.appendChild(caption);
 
       container = document.createElement("div");
-
       container.style.width = "794px";
+      container.style.maxWidth = "100%";
       container.style.padding = "48px";
       container.style.backgroundColor = "#ffffff";
       container.style.color = "#222222";
@@ -2020,11 +2108,8 @@ export default function Home() {
       container.style.fontSize = "16px";
       container.style.lineHeight = "1.6";
       container.style.boxSizing = "border-box";
-      container.style.position = "fixed";
-      container.style.left = "0";
-      container.style.top = "0";
-      container.style.zIndex = "-1";
-      container.style.pointerEvents = "none";
+      container.style.flex = "0 0 auto";
+      container.style.boxShadow = "0 24px 60px -24px rgba(15,23,42,0.45)";
 
       container.innerHTML = `
         <style>
@@ -2049,47 +2134,113 @@ export default function Home() {
         <div class="voice-pdf-body">${htmlContent}</div>
       `;
 
-      document.body.appendChild(container);
+      overlay.appendChild(container);
+      document.body.appendChild(overlay);
 
-      await html2pdfFactory()
-        .set({
-          margin: [15, 15, 15, 15],
-          filename: `${safeFileName(activeDocument.title)}.pdf`,
-          image: { type: "jpeg", quality: 0.98 },
-          html2canvas: {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: "#ffffff",
-            logging: false,
-            scrollX: 0,
-            scrollY: 0,
-          },
-          jsPDF: {
-            unit: "mm",
-            format: "a4",
-            orientation: "portrait",
-          },
-          pagebreak: { mode: ["css", "legacy"] },
-        })
-        .from(container)
-        .save();
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+
+      const canvas = await (html2canvas as (
+        el: HTMLElement,
+        opts: Record<string, unknown>
+      ) => Promise<HTMLCanvasElement>)(container, {
+        scale: 2,
+        backgroundColor: "#ffffff",
+        useCORS: true,
+        logging: false,
+      });
+
+      const pdf = new (jsPDF as new (opts: Record<string, unknown>) => {
+        internal: {
+          pageSize: { getWidth: () => number; getHeight: () => number };
+        };
+        addImage: (
+          data: string,
+          format: string,
+          x: number,
+          y: number,
+          w: number,
+          h: number
+        ) => void;
+        addPage: () => void;
+        save: (name: string) => void;
+      })({
+        unit: "mm",
+        format: "a4",
+        orientation: "portrait",
+      });
+
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+
+      const margin = 15;
+      const contentWidth = pageWidth - margin * 2;
+      const contentHeight = pageHeight - margin * 2;
+
+      const pxPerMm = canvas.width / contentWidth;
+      const pageHeightPx = contentHeight * pxPerMm;
+
+      const totalPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
+
+      for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
+        if (pageIndex > 0) pdf.addPage();
+
+        const sourceY = pageIndex * pageHeightPx;
+        const sourceHeight = Math.min(pageHeightPx, canvas.height - sourceY);
+
+        const sliceCanvas = document.createElement("canvas");
+        sliceCanvas.width = canvas.width;
+        sliceCanvas.height = sourceHeight;
+
+        const ctx = sliceCanvas.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+          ctx.drawImage(
+            canvas,
+            0,
+            sourceY,
+            canvas.width,
+            sourceHeight,
+            0,
+            0,
+            canvas.width,
+            sourceHeight
+          );
+        }
+
+        const sliceData = sliceCanvas.toDataURL("image/jpeg", 0.95);
+        const sliceHeightMm = sourceHeight / pxPerMm;
+
+        pdf.addImage(
+          sliceData,
+          "JPEG",
+          margin,
+          margin,
+          contentWidth,
+          sliceHeightMm
+        );
+      }
+
+      pdf.save(`${safeFileName(activeDocument.title)}.pdf`);
     } catch (error) {
       console.error("PDF export error:", error);
       setError("Не удалось создать PDF. Попробуйте ещё раз.");
     } finally {
-      if (container && container.parentNode) {
-        container.parentNode.removeChild(container);
+      if (overlay && overlay.parentNode) {
+        overlay.parentNode.removeChild(overlay);
       }
     }
   };
 
   const wordCount = plainText.trim() ? plainText.trim().split(/\s+/).length : 0;
 
-  if (!loaded) {
+  if (!isBrowser) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#f5f6fb] text-sm text-slate-500">
+      <main className="flex min-h-screen items-center justify-center bg-[#f5f6fb] text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
         <div className="flex items-center gap-3">
-          <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-500" />
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-500 dark:border-slate-700" />
           Загружаем документы...
         </div>
       </main>
@@ -2097,18 +2248,17 @@ export default function Home() {
   }
 
   return (
-    <main className="relative min-h-screen bg-[#f5f6fb] text-slate-900">
-      {/* Мягкое свечение сверху */}
+    <main className="relative min-h-screen bg-[#f5f6fb] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.10),transparent_70%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.10),transparent_70%)] dark:bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.15),transparent_70%)]"
       />
 
       {/* Шапка */}
-      <header className="sticky top-0 z-20 border-b border-slate-900/[0.06] bg-white/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/25">
+      <header className="sticky top-0 z-20 border-b border-slate-900/[0.06] bg-white/80 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-950/80">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25 sm:h-10 sm:w-10 sm:rounded-2xl sm:shadow-lg">
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -2116,37 +2266,47 @@ export default function Home() {
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="h-5 w-5"
+                className="h-4.5 w-4.5 sm:h-5 sm:w-5"
               >
                 <rect x="9" y="2" width="6" height="13" rx="3" />
                 <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
               </svg>
             </div>
 
-            <div>
-              <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
-                Voice <span className="text-indigo-600">Pro</span>
-              </h1>
-              <p className="text-[11px] text-slate-500">
-                Голосовой ввод и редактор
-              </p>
-            </div>
+            <div className="min-w-0">
+  <h1 className="truncate text-[14px] font-semibold tracking-tight text-slate-900 sm:text-[15px] dark:text-slate-100">
+    Voice <span className="text-indigo-600 dark:text-indigo-400">Pro</span> Online
+  </h1>
+  <p className="truncate text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
+    Голосовой ввод и редактор
+  </p>
+</div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-100 sm:inline-flex">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-100 sm:inline-flex dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               Автосохранение включено
             </span>
 
             <button
               type="button"
-              onClick={() => setIsSidebarOpen(true)}
-              className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-[12px] font-semibold text-slate-700 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700"
+              onClick={() => setIsDarkTheme((prev) => !prev)}
+              title={isDarkTheme ? "Светлая тема" : "Тёмная тема"}
+              aria-label={isDarkTheme ? "Светлая тема" : "Тёмная тема"}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm text-slate-600 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
             >
-              <span className="text-base leading-none">▤</span>
-              Мои документы
-              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+              {isDarkTheme ? "☀" : "☾"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-3.5 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+            >
+              <span className="text-sm leading-none sm:text-base">▤</span>
+              <span>Мои документы</span>
+              <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 sm:px-2 sm:text-[11px] dark:bg-indigo-500/20 dark:text-indigo-300">
                 {documents.length}
               </span>
             </button>
@@ -2155,37 +2315,37 @@ export default function Home() {
       </header>
 
       {/* Рабочая область */}
-      <section className="relative mx-auto w-full max-w-6xl px-4 pb-16 pt-6 sm:px-6 lg:px-8">
-        <div className="mb-5">
-          <h2 className="text-[22px] font-semibold tracking-tight text-slate-900">
+      <section className="relative mx-auto w-full max-w-6xl px-3 pb-12 pt-2.5 sm:px-6 sm:pb-14 sm:pt-4 lg:px-8">
+        <div className="mb-2 sm:mb-3">
+          <h2 className="text-[16px] font-semibold tracking-tight text-slate-900 sm:text-[18px] dark:text-slate-100">
             Рабочее пространство
           </h2>
-          <p className="mt-1 text-[13px] text-slate-500">
+          <p className="mt-0.5 text-[11px] text-slate-500 sm:text-[12px] dark:text-slate-400">
             Диктуйте, оформляйте и сохраняйте тексты — всё остаётся в браузере.
           </p>
         </div>
 
         {/* Редактор */}
-        <div className="overflow-hidden rounded-[26px] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_24px_60px_-32px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/[0.06]">
+        <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_24px_60px_-32px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/[0.06] sm:rounded-[26px] dark:bg-slate-900 dark:ring-slate-800">
           {/* Заголовок редактора и запись */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8 sm:py-5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-4 sm:px-8 sm:py-5">
             <div className="min-w-0">
-              <h3 className="truncate text-[15px] font-semibold text-slate-900">
+              <h3 className="truncate text-[14px] font-semibold text-slate-900 sm:text-[15px] dark:text-slate-100">
                 {activeDocument?.title}
               </h3>
-              <p className="mt-1 text-[11px] text-slate-400">
+              <p className="mt-0.5 text-[10.5px] text-slate-400 sm:mt-1 sm:text-[11px] dark:text-slate-500">
                 {activeDocument
                   ? `Изменено: ${formatDate(activeDocument.updatedAt)}`
                   : "Выберите документ"}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               {mode === "idle" && (
                 <button
                   type="button"
                   onClick={startRecording}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-4 py-2.5 text-[13px] font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:from-indigo-500 hover:to-indigo-700 active:scale-[0.99]"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2 text-[12px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:from-indigo-500 hover:to-indigo-700 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px] sm:shadow-lg sm:shadow-indigo-500/25"
                 >
                   <span aria-hidden>🎙</span>
                   Начать диктовку
@@ -2196,7 +2356,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={pauseRecording}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-amber-500 px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm transition hover:bg-amber-600"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 py-2 text-[12px] font-semibold text-white shadow-sm transition hover:bg-amber-600 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px]"
                 >
                   <span aria-hidden>Ⅱ</span>
                   Пауза
@@ -2207,7 +2367,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={resumeRecording}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-4 py-2.5 text-[13px] font-semibold text-white shadow-lg shadow-indigo-500/25 transition hover:to-indigo-700"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2 text-[12px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:to-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px] sm:shadow-lg sm:shadow-indigo-500/25"
                 >
                   <span aria-hidden>▶</span>
                   Продолжить
@@ -2218,7 +2378,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={finishRecording}
-                  className="rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-[12px] font-medium text-slate-600 transition hover:border-rose-200 hover:text-rose-600"
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11.5px] font-medium text-slate-600 transition hover:border-rose-200 hover:text-rose-600 sm:rounded-2xl sm:px-3.5 sm:py-2.5 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
                 >
                   Завершить
                 </button>
@@ -2226,15 +2386,15 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Статус записи */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-900/[0.05] bg-slate-50/70 px-5 py-2.5 text-[11px] sm:px-8">
+          {/* Статус записи + переключатель панели */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-900/[0.05] bg-slate-50/70 px-4 py-2 text-[11px] sm:px-8 sm:py-2.5 dark:border-slate-800 dark:bg-slate-800/50">
             <span
-              className={`inline-flex items-center gap-2 ${
+              className={`inline-flex items-center gap-1.5 ${
                 mode === "listening"
-                  ? "font-medium text-emerald-700"
+                  ? "font-medium text-emerald-700 dark:text-emerald-400"
                   : mode === "paused"
-                  ? "font-medium text-amber-700"
-                  : "text-slate-400"
+                  ? "font-medium text-amber-700 dark:text-amber-400"
+                  : "text-slate-400 dark:text-slate-500"
               }`}
             >
               <span
@@ -2243,7 +2403,7 @@ export default function Home() {
                     ? "animate-pulse bg-emerald-500"
                     : mode === "paused"
                     ? "bg-amber-400"
-                    : "bg-slate-300"
+                    : "bg-slate-300 dark:bg-slate-600"
                 }`}
               />
               {mode === "listening"
@@ -2253,117 +2413,173 @@ export default function Home() {
                 : "Готов к работе. Можно печатать или диктовать."}
             </span>
 
-            <span className="text-slate-400">
-              {wordCount} слов · {plainText.length} символов
-            </span>
+            <div className="flex items-center gap-2 sm:gap-3">
+              <span className="text-slate-400 dark:text-slate-500">
+                {wordCount} слов · {plainText.length} символов
+              </span>
+
+              <button
+                type="button"
+                onClick={() => setIsToolbarOpen((prev) => !prev)}
+                aria-expanded={isToolbarOpen}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 transition hover:border-indigo-200 hover:text-indigo-700 sm:px-2.5 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+              >
+                {isToolbarOpen ? "Скрыть панель ▴" : "Знаки и формат ▾"}
+              </button>
+            </div>
           </div>
 
-          {/* Панель оформления и знаков */}
-          <div
-            role="toolbar"
-            aria-label="Оформление текста и знаки препинания"
-            className="flex flex-wrap items-center gap-1 px-4 py-2 sm:px-6"
-          >
-            <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline">
-              Формат
-            </span>
-
-            <ToolButton
-              label="Жирный"
-              hint="Жирный текст (Ctrl+B)"
-              active={isBoldActive}
-              onClick={() => runFormatCommand("bold")}
+          {/* Сворачиваемая панель оформления и знаков */}
+          {isToolbarOpen && (
+            <div
+              role="toolbar"
+              aria-label="Оформление текста и знаки препинания"
+              className="flex flex-wrap items-center gap-1 border-b border-slate-900/[0.05] px-3 py-2 sm:px-6 dark:border-slate-800"
             >
-              <span className="text-[14px] font-bold">Ж</span>
-              <span className="hidden xl:inline">Жирный</span>
-            </ToolButton>
-
-            <ToolButton
-              label="Подчеркнуть"
-              hint="Подчеркнуть выделенный фрагмент (Ctrl+U)"
-              active={isUnderlineActive}
-              onClick={() => runFormatCommand("underline")}
-            >
-              <span className="text-[14px] font-semibold underline decoration-2 underline-offset-2">
-                Ч
-              </span>
-              <span className="hidden xl:inline">Подчеркнуть</span>
-            </ToolButton>
-
-            <Divider />
-
-            <span className="hidden text-[11px] text-slate-400 sm:inline">Маркер</span>
-
-            {HIGHLIGHT_COLORS.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                title={`Выделить цветом: ${item.label}`}
-                aria-label={`Выделить цветом: ${item.label}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => applyHighlight(item.color)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl transition-colors hover:bg-slate-100"
-              >
-                <span
-                  className="h-4 w-4 rounded-md ring-1 ring-slate-900/10"
-                  style={{ backgroundColor: item.color }}
-                />
-              </button>
-            ))}
-
-            <Divider />
-
-            <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline">
-              Знаки
-            </span>
-
-            {SYMBOLS.map((symbol) => (
-              <button
-                key={symbol.label}
-                type="button"
-                title={
-                  symbol.command
-                    ? `Вставить ${symbol.label} (голосом: «${symbol.command}»)`
-                    : `Вставить ${symbol.label}`
+              <select
+                value={recognitionLang}
+                onChange={(event) =>
+                  handleLanguageChange(event.target.value as "ru-RU" | "en-US")
                 }
-                onClick={() => insertAtCursor(symbol.value)}
-                className="h-8 min-w-8 rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+                title="Язык распознавания речи"
+                aria-label="Язык распознавания речи"
+                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 outline-none transition hover:border-indigo-200 sm:h-8 sm:px-2 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
-                {symbol.label}
-              </button>
-            ))}
+                <option value="ru-RU">RU</option>
+                <option value="en-US">EN</option>
+              </select>
 
-            <button
-              type="button"
-              onClick={() => insertAtCursor("\n")}
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50"
-            >
-              ↵ Строка
-            </button>
+              <Divider />
 
-            <button
-              type="button"
-              onClick={() => insertAtCursor("\n\n")}
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50"
-            >
-              Абзац
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowCommandHints(true)}
-              title="Какие команды произносить для знаков"
-              className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100"
-            >
-              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
-                ?
+              <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline dark:text-slate-500">
+                Формат
               </span>
-              Команды
-            </button>
-          </div>
+
+              <ToolButton
+                label="Жирный"
+                hint="Жирный текст (Ctrl+B)"
+                active={isBoldActive}
+                onClick={() => runFormatCommand("bold")}
+              >
+                <span className="text-[13px] font-bold sm:text-[14px]">Ж</span>
+                <span className="hidden xl:inline">Жирный</span>
+              </ToolButton>
+
+              <ToolButton
+                label="Подчеркнуть"
+                hint="Подчеркнуть выделенный фрагмент (Ctrl+U)"
+                active={isUnderlineActive}
+                onClick={() => runFormatCommand("underline")}
+              >
+                <span className="text-[13px] font-semibold underline decoration-2 underline-offset-2 sm:text-[14px]">
+                  Ч
+                </span>
+                <span className="hidden xl:inline">Подчеркнуть</span>
+              </ToolButton>
+
+              <Divider />
+
+              <div className="inline-flex h-7 items-center overflow-hidden rounded-lg border border-slate-200 bg-white sm:h-8 dark:border-slate-700 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditorFontSize((prev) => Math.max(12, prev - 1))
+                  }
+                  title="Уменьшить шрифт"
+                  className="h-full px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  A−
+                </button>
+                <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditorFontSize((prev) => Math.min(24, prev + 1))
+                  }
+                  title="Увеличить шрифт"
+                  className="h-full px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  A+
+                </button>
+              </div>
+
+              <Divider />
+
+              <span className="hidden text-[11px] text-slate-400 sm:inline dark:text-slate-500">
+                Маркер
+              </span>
+
+              {HIGHLIGHT_COLORS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  title={`Выделить цветом: ${item.label}`}
+                  aria-label={`Выделить цветом: ${item.label}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applyHighlight(item.color)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-slate-100 sm:h-9 sm:w-9 dark:hover:bg-slate-800"
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-md ring-1 ring-slate-900/10 sm:h-4 sm:w-4 dark:ring-slate-100/20"
+                    style={{ backgroundColor: item.color }}
+                  />
+                </button>
+              ))}
+
+              <Divider />
+
+              <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline dark:text-slate-500">
+                Знаки
+              </span>
+
+              {SYMBOLS.map((symbol) => (
+                <button
+                  key={symbol.label}
+                  type="button"
+                  title={
+                    symbol.command
+                      ? `Вставить ${symbol.label} (голосом: «${symbol.command}»)`
+                      : `Вставить ${symbol.label}`
+                  }
+                  onClick={() => insertAtCursor(symbol.value)}
+                  className="h-7 min-w-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11.5px] font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:h-8 sm:min-w-8 sm:px-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300"
+                >
+                  {symbol.label}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => insertAtCursor("\n")}
+                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-8 sm:px-2 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
+              >
+                ↵ Строка
+              </button>
+
+              <button
+                type="button"
+                onClick={() => insertAtCursor("\n\n")}
+                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-8 sm:px-2 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
+              >
+                Абзац
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCommandHints(true)}
+                title="Какие команды произносить для знаков"
+                className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 text-[10.5px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-[11px] dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
+              >
+                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white sm:h-4 sm:w-4 sm:text-[10px]">
+                  ?
+                </span>
+                Команды
+              </button>
+            </div>
+          )}
 
           {/* Редактор (WYSIWYG) */}
-          <div className="px-5 pb-2 pt-4 sm:px-8 sm:pt-6">
+          <div className="px-4 pb-2 pt-3.5 sm:px-8 sm:pt-6">
             <div
               ref={editorRef}
               contentEditable
@@ -2371,51 +2587,63 @@ export default function Home() {
               spellCheck
               data-placeholder="Начните печатать или нажмите «Начать диктовку»..."
               onInput={handleEditorInput}
-              className="voice-editor min-h-[46vh] max-h-[62vh] w-full overflow-y-auto whitespace-pre-wrap break-words text-[16px] leading-[1.85] text-slate-800 outline-none sm:text-[17px]"
+              style={{ fontSize: `${editorFontSize}px` }}
+              className="voice-editor min-h-[46vh] max-h-[66vh] w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.8] text-slate-800 outline-none sm:min-h-[54vh] sm:max-h-[70vh] sm:leading-[1.85] dark:text-slate-100"
             />
 
             {interim && (
               <p
-                className="mt-3 flex items-center gap-2 text-[13px] text-indigo-500"
+                className="mt-3 flex items-center gap-2 text-[13px] text-indigo-500 dark:text-indigo-400"
                 aria-live="polite"
               >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500 dark:bg-indigo-400" />
                 {interim}
               </p>
             )}
           </div>
 
-          {/* Текстовое форматирование */}
-          <div className="flex flex-wrap items-center gap-2 border-t border-slate-900/[0.05] px-5 py-3 sm:px-8">
-            <button
-              type="button"
-              onClick={formatCurrentText}
-              disabled={!plainText.trim()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-50 px-3.5 py-2 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              ✨ Форматировать
-            </button>
+          {/* Текстовое форматирование + Очистить */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900/[0.05] px-4 py-2.5 sm:px-8 sm:py-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={formatCurrentText}
+                disabled={!plainText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 sm:gap-2 sm:px-3.5 sm:py-2 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
+              >
+                ✨ Форматировать
+              </button>
+
+              <button
+                type="button"
+                onClick={undoFormatting}
+                disabled={formatBackup === null}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+              >
+                ↶ Отменить
+              </button>
+
+              {formatMessage && (
+                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  {formatMessage}
+                </span>
+              )}
+            </div>
 
             <button
               type="button"
-              onClick={undoFormatting}
-              disabled={formatBackup === null}
-              className={GHOST_BUTTON}
+              onClick={clearText}
+              disabled={!plainText}
+              className="ml-auto inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-500 transition hover:border-rose-200 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-40 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
             >
-              ↶ Отменить форматирование
+              Очистить
             </button>
-
-            {formatMessage && (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-700">
-                {formatMessage}
-              </span>
-            )}
           </div>
 
           {/* Ошибки */}
           {error && (
             <div
-              className="mx-5 mb-3 rounded-2xl bg-rose-50 px-4 py-2.5 text-[12px] text-rose-600 ring-1 ring-rose-100 sm:mx-8"
+              className="mx-4 mb-3 rounded-2xl bg-rose-50 px-4 py-2.5 text-[12px] text-rose-600 ring-1 ring-rose-100 sm:mx-8 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30"
               role="alert"
             >
               {error}
@@ -2423,8 +2651,8 @@ export default function Home() {
           )}
 
           {/* Экспорт и действия */}
-          <div className="border-t border-slate-900/[0.05] bg-slate-50/70 px-5 py-3.5 sm:px-8">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="border-t border-slate-900/[0.05] bg-slate-50/70 px-4 py-3 sm:px-8 sm:py-3.5 dark:border-slate-800 dark:bg-slate-800/50">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={copyText}
@@ -2460,21 +2688,12 @@ export default function Home() {
               >
                 ↓ PDF
               </button>
-
-              <button
-                type="button"
-                onClick={clearText}
-                disabled={!plainText}
-                className="ml-auto inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12px] font-medium text-slate-500 transition hover:border-rose-200 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Очистить
-              </button>
             </div>
           </div>
         </div>
 
-        <footer className="mt-6 text-center text-[10px] text-slate-400">
-          Voice Pro © 2026 · Тексты хранятся локально в вашем браузере
+        <footer className="mt-5 text-center text-[10px] text-slate-400 sm:mt-6 dark:text-slate-500">
+          Voice Pro Online © 2026 · Тексты хранятся локально в вашем браузере
         </footer>
       </section>
 
@@ -2489,19 +2708,21 @@ export default function Home() {
 
       {/* Выдвижная панель документов */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[340px] max-w-[88vw] flex-col border-r border-slate-200/70 bg-white shadow-[0_24px_80px_-24px_rgba(15,23,42,0.45)] transition-transform duration-300 ease-out ${
-          isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"
+        className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[86vw] flex-col border-r border-slate-200/70 bg-white shadow-[0_24px_80px_-24px_rgba(15,23,42,0.45)] transition-transform duration-300 ease-out sm:w-[340px] sm:max-w-[88vw] dark:border-slate-800 dark:bg-slate-900 ${
+          isSidebarOpen
+            ? "translate-x-0"
+            : "-translate-x-full pointer-events-none"
         }`}
         aria-label="Мои документы"
         aria-hidden={!isSidebarOpen}
         inert={!isSidebarOpen}
       >
-        <div className="flex items-center justify-between px-5 py-4">
+        <div className="flex items-center justify-between px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
-            <h3 className="text-[14px] font-semibold text-slate-900">
+            <h3 className="text-[13.5px] font-semibold text-slate-900 sm:text-[14px] dark:text-slate-100">
               Мои документы
             </h3>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
+            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
               {documents.length}
             </span>
           </div>
@@ -2509,20 +2730,20 @@ export default function Home() {
           <button
             type="button"
             onClick={() => setIsSidebarOpen(false)}
-            className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 sm:p-2 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             aria-label="Закрыть список документов"
           >
             ×
           </button>
         </div>
 
-        <div className="px-5 pb-4">
+        <div className="px-4 pb-3 sm:px-5 sm:pb-4">
           <button
             type="button"
             onClick={addDocument}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2.5 text-[13px] font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:to-indigo-700"
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2 text-[12.5px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:to-indigo-700 sm:gap-2 sm:rounded-2xl sm:py-2.5 sm:text-[13px] sm:shadow-lg"
           >
-            <span className="text-lg leading-none">+</span>
+            <span className="text-base leading-none sm:text-lg">+</span>
             Создать документ
           </button>
         </div>
@@ -2539,21 +2760,23 @@ export default function Home() {
               return (
                 <div
                   key={document.id}
-                  className={`rounded-2xl p-3 transition ${
+                  className={`rounded-2xl p-2.5 transition sm:p-3 ${
                     isActive
-                      ? "bg-indigo-50 ring-1 ring-indigo-100"
-                      : "hover:bg-slate-50"
+                      ? "bg-indigo-50 ring-1 ring-indigo-100 dark:bg-indigo-500/15 dark:ring-indigo-500/30"
+                      : "hover:bg-slate-50 dark:hover:bg-slate-800"
                   }`}
                 >
                   <div className="flex items-start gap-2">
                     <button
                       type="button"
                       onClick={() => selectDocument(document.id)}
-                      className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left sm:gap-2.5"
                     >
                       <span
                         className={`mt-0.5 text-base ${
-                          isActive ? "text-indigo-600" : "text-slate-400"
+                          isActive
+                            ? "text-indigo-600 dark:text-indigo-400"
+                            : "text-slate-400 dark:text-slate-500"
                         }`}
                       >
                         ▤
@@ -2561,18 +2784,20 @@ export default function Home() {
 
                       <span className="min-w-0 flex-1">
                         <span
-                          className={`block truncate text-[12.5px] font-semibold ${
-                            isActive ? "text-indigo-700" : "text-slate-700"
+                          className={`block truncate text-[12px] font-semibold sm:text-[12.5px] ${
+                            isActive
+                              ? "text-indigo-700 dark:text-indigo-300"
+                              : "text-slate-700 dark:text-slate-200"
                           }`}
                         >
                           {document.title}
                         </span>
 
-                        <span className="mt-1 block text-[10px] text-slate-400">
+                        <span className="mt-0.5 block text-[10px] text-slate-400 sm:mt-1 dark:text-slate-500">
                           {formatDate(document.updatedAt)}
                         </span>
 
-                        <span className="mt-1 block truncate text-[11px] text-slate-400">
+                        <span className="mt-0.5 block truncate text-[10.5px] text-slate-400 sm:mt-1 sm:text-[11px] dark:text-slate-500">
                           {preview || "Пустой документ"}
                         </span>
                       </span>
@@ -2584,7 +2809,7 @@ export default function Home() {
                         title="Переименовать"
                         aria-label={`Переименовать ${document.title}`}
                         onClick={() => startRename(document)}
-                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white hover:text-indigo-600"
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white hover:text-indigo-600 dark:text-slate-500 dark:hover:bg-slate-700 dark:hover:text-indigo-400"
                       >
                         ✎
                       </button>
@@ -2594,7 +2819,7 @@ export default function Home() {
                         title="Удалить"
                         aria-label={`Удалить ${document.title}`}
                         onClick={() => deleteDocument(document)}
-                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white hover:text-rose-500"
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white hover:text-rose-500 dark:text-slate-500 dark:hover:bg-slate-700 dark:hover:text-rose-400"
                       >
                         ×
                       </button>
@@ -2602,7 +2827,7 @@ export default function Home() {
                   </div>
 
                   {isEditing && (
-                    <div className="mt-3 space-y-2">
+                    <div className="mt-2.5 space-y-2 sm:mt-3">
                       <input
                         autoFocus
                         value={renameValue}
@@ -2612,14 +2837,14 @@ export default function Home() {
                           if (event.key === "Escape") cancelRename();
                         }}
                         placeholder="Название документа"
-                        className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-indigo-400"
+                        className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-[12px] outline-none focus:border-indigo-400 sm:py-2 dark:border-indigo-500/40 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                       />
 
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => saveRename(document.id)}
-                          className="flex-1 rounded-xl bg-indigo-600 px-2 py-2 text-[12px] font-semibold text-white transition hover:bg-indigo-700"
+                          className="flex-1 rounded-xl bg-indigo-600 px-2 py-1.5 text-[12px] font-semibold text-white transition hover:bg-indigo-700 sm:py-2"
                         >
                           Сохранить
                         </button>
@@ -2627,7 +2852,7 @@ export default function Home() {
                         <button
                           type="button"
                           onClick={cancelRename}
-                          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12px] text-slate-600 transition hover:bg-slate-50"
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[12px] text-slate-600 transition hover:bg-slate-50 sm:py-2 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                         >
                           Отмена
                         </button>
@@ -2639,7 +2864,7 @@ export default function Home() {
             })}
         </div>
 
-        <div className="border-t border-slate-100 px-5 py-3 text-[10px] leading-4 text-slate-400">
+        <div className="border-t border-slate-100 px-4 py-2.5 text-[10px] leading-4 text-slate-400 sm:px-5 sm:py-3 dark:border-slate-800 dark:text-slate-500">
           Документы хранятся в браузере на этом устройстве.
         </div>
       </aside>
@@ -2654,15 +2879,15 @@ export default function Home() {
           aria-label="Голосовые команды для знаков препинания"
         >
           <div
-            className="max-h-[85vh] w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl"
+            className="max-h-[85vh] w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl dark:bg-slate-900"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4 px-5 py-4">
               <div>
-                <h3 className="text-[14px] font-semibold text-slate-900">
+                <h3 className="text-[14px] font-semibold text-slate-900 dark:text-slate-100">
                   Голосовые команды
                 </h3>
-                <p className="mt-0.5 text-[11px] text-slate-500">
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                   Произнесите фразу во время диктовки — знак появится в тексте.
                 </p>
               </div>
@@ -2670,7 +2895,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => setShowCommandHints(false)}
-                className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                 aria-label="Закрыть"
               >
                 ×
@@ -2682,18 +2907,18 @@ export default function Home() {
                 {SPEECH_COMMAND_HINTS.map((item) => (
                   <div
                     key={item.name}
-                    className="flex items-start gap-3 rounded-2xl bg-slate-50 px-3 py-2.5"
+                    className="flex items-start gap-3 rounded-2xl bg-slate-50 px-3 py-2.5 dark:bg-slate-800"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white text-base font-semibold text-slate-700 shadow-sm ring-1 ring-slate-900/5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white text-base font-semibold text-slate-700 shadow-sm ring-1 ring-slate-900/5 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-700">
                       {item.symbol}
                     </span>
 
                     <div className="min-w-0">
-                      <p className="text-[12px] font-semibold text-slate-800">
+                      <p className="text-[12px] font-semibold text-slate-800 dark:text-slate-200">
                         {item.name}
                       </p>
 
-                      <p className="mt-0.5 text-[11px] leading-4 text-slate-500">
+                      <p className="mt-0.5 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
                         {item.commands.map((c) => `«${c}»`).join(" или ")}
                       </p>
                     </div>
@@ -2701,7 +2926,7 @@ export default function Home() {
                 ))}
               </div>
 
-              <p className="mt-4 rounded-2xl bg-indigo-50 px-4 py-3 text-[11px] leading-4 text-indigo-700">
+              <p className="mt-4 rounded-2xl bg-indigo-50 px-4 py-3 text-[11px] leading-4 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
                 Команды работают в режиме диктовки. После произнесения фразы она
                 заменяется на соответствующий знак, а пробелы вокруг него
                 расставляются автоматически. Числа можно диктовать словами —
