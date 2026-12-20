@@ -1384,8 +1384,8 @@ export default function Home() {
 
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme === "dark") {
-        setIsDarkTheme(true);
-      }
+  window.setTimeout(() => setIsDarkTheme(true), 0);
+}
 
       let parsedDocuments: DocumentItem[] = [];
 
