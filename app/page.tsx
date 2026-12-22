@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import FeedbackModal from "@/components/FeedbackModal";
+import Link from "next/link";
 import {
   Document,
   Packer,
@@ -70,9 +72,19 @@ type Rgb = { r: number; g: number; b: number };
 const STORAGE_KEY = "voice-pro:documents";
 const ACTIVE_DOCUMENT_KEY = "voice-pro:active-document";
 const THEME_STORAGE_KEY = "voice-pro:theme";
-const MAX_RESTART_ATTEMPTS = 8;
-const RESTART_DELAY_MS = 300;
+const MAX_RESTART_ATTEMPTS = 15;
+const RESTART_DELAY_MS = 500;
+const SILENCE_RESET_MS = 30_000;
 const SAVE_DELAY_MS = 350;
+const YM_ID = 115252706;
+
+function trackGoal(goal: string) {
+  if (typeof window === "undefined") return;
+  const w = window as unknown as { ym?: (...args: unknown[]) => void };
+  if (typeof w.ym === "function") {
+    w.ym(YM_ID, "reachGoal", goal);
+  }
+}
 
 const HIGHLIGHT_COLORS = [
   { key: "red", label: "Красный", color: "#fca5a5" },
@@ -123,6 +135,269 @@ const SPEECH_COMMAND_HINTS: {
   { symbol: "↵", name: "Новая строка", commands: ["с новой строки", "новая строка"] },
   { symbol: "¶", name: "Новый абзац", commands: ["новый абзац"] },
 ];
+
+/* ---------------- Словарь имён собственных (города, имена) ---------- */
+
+const CITY_STEMS_RU: string[] = [
+  "москв", "петербург", "санкт", "новосибирск", "екатеринбург",
+  "казан", "новгород", "челябинск", "самар", "омск", "ростов",
+  "уф", "красноярск", "воронеж", "перм", "волгоград", "краснодар",
+  "саратов", "тюмен", "тольятт", "ижевск", "барнаул", "ульяновск",
+  "иркутск", "хабаровск", "ярославл", "владивосток", "махачкал",
+  "томск", "оренбург", "кемеров", "новокузнецк", "рязан",
+  "астрахан", "пенз", "липецк", "киров", "чебоксар", "калининград",
+  "балаших", "курск", "севастопол", "сочи", "ставропол", "твер",
+  "магнитогорск", "брянск", "белгород", "сургут", "владимир",
+  "тагил", "архангельск", "калуг", "смоленск", "череповец", "вологд",
+  "саранск", "тамбов", "стерлитамак", "якутск", "костром",
+  "петрозаводск", "таганрог", "братск", "новороссийск", "дзержинск",
+  "орск", "ангарск", "псков", "мурманск", "сыктывкар", "нальчик",
+  "чит", "тул", "сахалинск", "бийск", "прокопьевск", "рыбинск",
+  "березник", "благовещенск", "комсомольск", "находк", "уссурийск",
+  "шахт", "бельц", "волжск", "новочеркасск", "майкоп", "абакан",
+  "орел", "елец", "новомосковск", "нефтекамск", "нефтеюганск",
+  "нижневартовск", "нижнекамск", "зеленодольск", "альметьевск",
+  "салават", "сибай", "копейск", "златоуст", "миасс", "кисловодск",
+  "пятигорск", "ессентук", "керч", "ялт", "симферопол", "феодоси",
+  "евпатори", "уренгой", "салехард", "мансийск", "норильск",
+  "мирн", "ухт", "воркут", "котлас", "северодвинск", "обнинск",
+  "подольск", "химк", "люберц", "мытищ", "королев", "одинцов",
+  "красногорск", "щелков", "домодедов", "серпухов", "ногинск",
+  "коломн", "раменск", "жуковск", "пушкин", "электростал",
+  "воскресенск", "клин", "дубн", "фрязин", "реутов", "лобн",
+  "дмитров", "истр", "ступин", "павловск", "пушкино", "балашов",
+  "саров", "железнодорожн", "апрелевк", "видн", "долгопрудн",
+  "котельник", "лыткар", "электроугл", "березинск",
+  "гатчин", "зеленоград", "кировск", "краснознаменск",
+  "монино", "наро-фоминск", "протвин", "пущин", "серебряные",
+  "солнечногорск", "троицк", "фрязино", "хотьков", "чехов",
+  "кубинк", "верхние", "горк", "дедовск", "краснозаводск",
+  "купавн", "ликино", "луховиц", "московск", "озер",
+  "покров", "росшаль", "руз", "свердловск", "серебрян",
+  "тальдом", "тучков", "шатур",
+];
+
+const CITY_STEMS_WORLD: string[] = [
+  "лондон", "париж", "берлин", "токи", "пекин", "рим", "мадрид",
+  "барселон", "вен", "праг", "стамбул", "дубай", "амстердам",
+  "брюссел", "венеци", "милан", "мюнхен", "гамбург", "варшав",
+  "будапешт", "афин", "каир", "вашингтон", "йорк", "бостон",
+  "чикаг", "торонт", "сидней", "мельбурн", "сеул", "шанхай",
+  "бангкок", "сингапур", "лиссабон", "стокгольм", "осл",
+  "хельсинк", "копенгаген", "дублин", "эдинбург", "манчестер",
+  "ливерпул", "анджелес", "франциск", "майам", "мехик", "жанейр",
+  "айрес", "паулу", "лим", "сантьяг", "богот", "каракас", "гаван",
+  "тегеран", "багдад", "дамаск", "бейрут", "иерусалим", "авив",
+  "кабул", "исламабад", "дел", "мумба", "калькутт", "дакк",
+  "коломб", "джакарт", "манил", "ханой", "лумпур", "окленд",
+  "веллингтон", "канберр", "алжир", "тунис", "трипол", "касабланк",
+  "рабат", "аккр", "найроб", "абб", "йоханнесбург", "кейптаун",
+  "гималай", "нью", "монреал", "ванкувер", "оттав", "перт",
+  "квебек", "эдмонтон", "филадельфи", "хьюстон", "финикс",
+  "даллас", "дэнвер", "сиэтл", "атлант", "детройт", "питсбург",
+  "кливлед", "орланд", "миннеапол", "портленд", "сакраменто",
+  "сан", "диего", "хосе", "антони", "балтимор", "шаттл",
+  "сент-луис", "нов", "орлеан", "луисвилл", "индианапол",
+  "колумб", "милуоки", "канзас", "омак", "тулс", "олклахома",
+  "осака", "кобе", "киото", "саппоро", "фукуок", "хиросим",
+  "нагасак", "иокогам", "пусан", "инчхон", "тайбэй", "гаосюн",
+  "гонконг", "макао", "далян", "тяньцзин", "гуанчжоу",
+  "шэньчжэн", "чунцин", "ухан", "хэфэй", "сиань", "харбин",
+  "цзинань", "чжэнчжоу", "чанша", "фучжоу", "куньмин",
+  "ланчжоу", "урyмчи", "лхас", "чэнду", "нинбо", "цзиньхуа",
+  "вэнчжоу", "фошань", "дongгуан", "чжуншан", "чжухай",
+  "хуэйчжоу", "шаньтоу", "чжаньцзян", "баоань", "баодин",
+  "таншань", "ланфан", "кангдин", "яань", "дэян", "мяньян",
+  "наньчун", "цзыгун", "лучжоу", "ибинь", "лэшань",
+];
+
+const COUNTRY_STEMS: string[] = [
+  "росси", "германи", "франци", "итали", "испани", "португали",
+  "англи", "британи", "китай", "япони", "коре", "инди", "турци",
+  "египет", "израил", "польш", "чехи", "словаки", "венгри",
+  "румыни", "болгари", "греци", "швеци", "норвеги", "финлянди",
+  "дани", "нидерланд", "голланди", "бельги", "швейцари", "австри",
+  "серби", "хорвати", "грузи", "армени", "азербайджан",
+  "узбекистан", "таджикистан", "киргизи", "молдов", "латви",
+  "литв", "эстони", "америк", "канад", "мексик", "бразили",
+  "аргентин", "австрали", "зеланди", "индонези", "малайзи",
+  "тайланд", "вьетнам", "филиппин", "пакистан", "бангладеш",
+  "шри-ланк", "непал", "бутан", "монголи", "катaр", "кувейт",
+  "оаэ", "саудовск", "арави", "иран", "ирак", "сирия", "ливан",
+  "иордани", "йемен", "оман", "бахрейн", "марокко", "алжир",
+  "тунис", "ливи", "судан", "эфиопи", "кени", "танзани", "уганд",
+  "нигери", "гана", "сенегал", "мали", "нигер", "чад", "камерун",
+  "ангол", "замби", "зимбабве", "мозамбик", "мадагаскар",
+  "найроби", "руанд", "бурунди", "сомали", "джибути", "эритре",
+  "конго", "габон", "экватор", "гвине", "либери", "сьерра-леоне",
+  "кот-д’ивуар", "тоголез", "бенин", "буркин", "мавритан",
+  "сахара", "кабо-верде", "сан-томе",
+];
+
+const NAME_STEMS: string[] = [
+  "александр", "алексей", "андрей", "антон", "артем", "арсени",
+  "артур", "богдан", "борис", "вадим", "валентин", "валери",
+  "васили", "виктор", "витали", "владимир", "владислав",
+  "всеволод", "вячеслав", "геннади", "георги", "герман", "глеб",
+  "григори", "даниил", "данил", "денис", "дмитри", "евгени",
+  "егор", "иван", "игор", "ил", "иннокенти", "кирилл",
+  "константин", "леонид", "максим", "матвей", "михаил", "назар",
+  "никит", "никола", "олег", "павел", "петр", "платон", "родион",
+  "руслан", "савелий", "семен", "серге", "станислав", "степан",
+  "тарас", "тимофе", "тимур", "трофим", "федор", "филипп",
+  "эдуард", "юри", "яков", "ярослав",
+  "алин", "алис", "алл", "анастаси", "ангелин",
+  "анн", "антонин", "арин", "варвар",
+  "вероник", "галин", "дарь", "диан", "дин",
+  "екатерин", "елен", "елизавет", "жанн", "зинаид", "зо",
+  "инн", "ирин", "карин", "клавди", "кристин", "ксени",
+  "ларис", "лиди", "людмил", "марин", "мари", "милан", "наталь",
+  "нин", "оксан", "ольг", "полин", "раис", "светлан", "софь",
+  "софи", "таиси", "татьян", "ульян", "эвелин", "элин",
+  "эльвир", "юли", "ян",
+  "иванов", "петров", "сидоров", "смирнов", "кузнецов", "попов",
+  "васильев", "новиков", "федоров", "морозов", "волков",
+  "алексеев", "лебедев", "семенов", "егоров", "павлов", "козлов",
+  "степанов", "николаев", "орлов", "андреев", "макаров",
+  "никитин", "захаров", "зайцев", "соловьев", "борисов",
+  "яковлев", "григорьев", "романов", "воробьев", "сергеев",
+  "кузьмин", "фролов", "александров", "дмитриев", "королев",
+  "гусев", "киселев", "ильин", "максимов", "поляков", "сорокин",
+  "виноградов", "ковалев", "белов", "медведев", "антонов",
+  "тарасов", "жуков", "баранов", "филиппов", "комаров",
+  "давыдов", "беляев", "герасимов", "богданов", "осипов",
+];
+
+const DIMINUTIVE_STEMS: string[] = [
+  "вов", "вовк", "вовочк", "вовеньк", "вовул",
+  "волод", "володьк", "володечк", "володеньк",
+  "игорек", "игорьк", "игоречк",
+  "саш", "сашк", "сашеньк", "сашул", "сашун",
+  "шурик", "шурочк",
+  "паш", "пашк", "пашеньк", "пашутк",
+  "миш", "мишк", "мишеньк", "мишутк",
+  "ван", "ваньк", "ванечк", "ванюш", "ванятк",
+  "пет", "петьк", "петеньк", "петруш", "петрушк",
+  "дим", "димк", "димочк", "димул",
+  "кост", "костьк", "костюш",
+  "леш", "лешк", "лешеньк", "алеш", "алешк", "алешеньк",
+  "сереж", "сережк", "сереженьк",
+  "андрюш", "андрюшк", "андрейк",
+  "тол", "тольк", "толик",
+  "кол", "кольк", "коленьк", "колечк",
+  "бор", "борьк", "бореньк",
+  "вит", "витьк", "витеньк", "витюш",
+  "гош", "гошеньк", "гриш", "гришеньк",
+  "жор", "жорк",
+  "илюш", "илюшк", "илюшеньк",
+  "кирилк", "кирюш", "кирюшк",
+  "лен", "леньк", "ленечк",
+  "ромк", "ромочк", "ромушк",
+  "слав", "славк", "славушк", "славун",
+  "стасик", "стасичк",
+  "степ", "степк", "степушк",
+  "тимох", "тимошк",
+  "фед", "федьк", "федюш", "феденьк",
+  "эдик", "эдичк",
+  "юр", "юрк", "юрочк", "юраш",
+  "ярик",
+  "маш", "машк", "машеньк", "машун", "машул",
+  "даш", "дашк", "дашеньк", "дашул",
+  "кат", "катьк", "катеньк", "катюш", "катюшк",
+  "ленк", "леночк",
+  "тан", "таньк", "танечк", "танюш", "танюшк",
+  "наташ", "наташк", "наташеньк",
+  "ол", "ольк", "оленьк", "олюш",
+  "ир", "ирк", "ирочк", "ирун",
+  "наст", "настьк", "настеньк", "настюш", "настюшк",
+  "юл", "юльк", "юлечк", "юленьк",
+  "вик", "викул", "вичк",
+  "полинк", "полиночк",
+  "вар", "варьк", "вареньк",
+  "алиск",
+  "дианочк",
+  "соф", "софочк", "софьк", "софьюшк",
+  "люб", "любоньк", "любушк",
+  "гал", "галк", "галочк", "галюс",
+  "инночк", "иннул",
+  "оксанк", "оксаночк",
+  "кирочк",
+  "евочк",
+  "злат", "златк", "златочк",
+  "миланк", "миланочк",
+  "ариш", "аришк",
+];
+
+const PROPER_NOUN_STEMS: string[] = [
+  ...CITY_STEMS_RU,
+  ...CITY_STEMS_WORLD,
+  ...COUNTRY_STEMS,
+  ...NAME_STEMS,
+  ...DIMINUTIVE_STEMS,
+];
+
+const PROPER_EXPLICIT_WORDS = new Set<string>([
+  "я", "ян", "яна", "яны", "яну", "яном", "яне", "янчик", "янка",
+  "янкой", "янке", "янку",
+  "лев", "льва", "льву", "львом", "льве", "львович", "львовна",
+  "левушка",
+  "петр", "петра", "петру", "петром", "петре",
+  "петрович", "петровича", "петровичу", "петровичем",
+  "петровиче", "петровна", "петровны", "петровне",
+  "петровну", "петровной",
+  "дон", "дона", "дону", "доном", "доне",
+  "даша", "даши", "даше", "дашу", "дашей",
+  "дашенька", "дашеньке", "дашеньку",
+  "миша", "миши", "мише", "мишу", "мишей",
+]);
+
+const PROPER_NOUN_ENDINGS = new Set<string>([
+  "", "а", "я", "ы", "и", "е", "у", "ю", "о", "ь", "й",
+  "ой", "ей", "ою", "ею",
+  "ом", "ем", "ам", "ям", "ах", "ях", "ами", "ями",
+  "ов", "ев",
+  "ого", "его", "ому", "ему",
+  "ую", "юю", "ая", "яя", "ое", "ее",
+  "ий", "ый",
+  "ия", "ии", "ию", "ией", "ие",
+  "ья", "ье", "ьи", "ью", "ьей", "ьем",
+  "ич", "ича", "ичу", "ичем", "иче",
+  "ович", "овича", "овичу", "овичем", "овиче",
+  "евич", "евича", "евичу", "евичем", "евиче",
+  "овна", "овны", "овне", "овну", "овной", "овною",
+  "евна", "евны", "евне", "евну", "евной", "евною",
+  "ична", "ичны", "ичне", "ичну", "ичной", "ичною",
+  "инична", "иничны", "иничне", "иничну", "иничной",
+  "ка", "ки", "ке", "ку", "кой", "кою",
+  "ька", "ьки", "ьке", "ьку", "ькой", "ькою",
+  "очка", "очки", "очке", "очку", "очкой",
+  "ечка", "ечки", "ечке", "ечку", "ечкой",
+  "енька", "еньки", "еньке", "еньку", "енькой",
+  "онька", "оньки", "оньке", "оньку", "онькой",
+  "ушка", "ушки", "ушке", "ушку", "ушкой",
+  "юшка", "юшки", "юшке", "юшку", "юшкой",
+  "ишка", "ишки", "ишке", "ишку", "ишкой",
+  "ек", "ека", "еку", "еком", "еке",
+  "ёк", "ёка", "ёку", "ёком", "ёке",
+  "чек", "чека", "чеку", "чеком", "чеке",
+]);
+
+function isProperNoun(word: string): boolean {
+  const norm = word.toLowerCase().replace(/ё/g, "е");
+  if (!norm) return false;
+
+  if (PROPER_EXPLICIT_WORDS.has(norm)) return true;
+
+  for (const stem of PROPER_NOUN_STEMS) {
+    if (!norm.startsWith(stem)) continue;
+
+    const rest = norm.slice(stem.length);
+    if (stem.length <= 1 && rest.length === 0) continue;
+    if (rest.length <= 6 && PROPER_NOUN_ENDINGS.has(rest)) return true;
+  }
+
+  return false;
+}
 
 /* --------------------------- Базовые утилиты ------------------------- */
 
@@ -245,60 +520,64 @@ function formatHtmlTextPreservingMarkup(html: string): string {
     value = value.replace(/[ \t]+([,.;:!?])/g, "$1");
     value = value.replace(/([,;:!?])(?=[^\s\d])/g, "$1 ");
     value = value.replace(/([.!?])(?=[А-Яа-яЁёA-Za-z])/g, "$1 ");
-    value = value.toLowerCase();
 
     node.nodeValue = value;
   }
 
   const state = { capitalizeNext: true };
   const neutralChars = new Set([
-    " ",
-    "\t",
-    "\n",
-    "«",
-    "»",
-    '"',
-    "'",
-    "(",
-    ")",
-    "[",
-    "]",
-    "—",
-    "-",
-    "…",
+    " ", "\t", "\n", "«", "»", '"', "'", "(", ")", "[", "]", "—", "-", "…",
   ]);
 
   const processTextNode = (text: string) => {
     let result = "";
+    let i = 0;
 
-    for (const ch of text) {
-      if (state.capitalizeNext) {
-        if (/[а-яёa-z]/.test(ch)) {
-          result += ch.toUpperCase();
-          state.capitalizeNext = false;
-          continue;
+    while (i < text.length) {
+      const ch = text[i];
+
+      if (/[а-яёa-z]/i.test(ch)) {
+        let j = i;
+        while (j < text.length && /[а-яёa-z]/i.test(text[j])) j++;
+
+        const rawWord = text.slice(i, j);
+        const lower = rawWord.toLowerCase();
+        const firstLetterUpper = /[А-ЯЁA-Z]/.test(rawWord[0]);
+        const isAllCaps =
+          rawWord.length >= 2 &&
+          rawWord.length <= 5 &&
+          rawWord === rawWord.toUpperCase() &&
+          /[А-ЯЁA-Z]/.test(rawWord);
+
+        let outWord: string;
+
+        if (lower === "я") {
+          outWord = "Я";
+        } else if (isAllCaps) {
+          outWord = rawWord;
+        } else if (state.capitalizeNext) {
+          outWord = lower.charAt(0).toUpperCase() + lower.slice(1);
+        } else if (firstLetterUpper || isProperNoun(lower)) {
+          outWord = lower.charAt(0).toUpperCase() + lower.slice(1);
+        } else {
+          outWord = lower;
         }
 
-        if (/[.!?]/.test(ch)) {
-          result += ch;
-          state.capitalizeNext = true;
-          continue;
-        }
-
-        result += ch;
-
-        if (!neutralChars.has(ch)) {
-          state.capitalizeNext = false;
-        }
-
+        state.capitalizeNext = false;
+        result += outWord;
+        i = j;
         continue;
       }
 
       result += ch;
 
-      if (/[.!?]/.test(ch)) {
+      if (/[.!?…]/.test(ch)) {
         state.capitalizeNext = true;
+      } else if (!neutralChars.has(ch)) {
+        state.capitalizeNext = false;
       }
+
+      i++;
     }
 
     return result;
@@ -723,226 +1002,67 @@ function triggerDownload(url: string, filename: string) {
 /* ------------------- Числа: «двадцать один» -> 21 -------------------- */
 
 const NUMBER_WORD_BASE: Record<string, number> = {
-  ноль: 0,
-  нуль: 0,
-  один: 1,
-  одна: 1,
-  одно: 1,
-  одну: 1,
-  одного: 1,
-  одной: 1,
-  одному: 1,
-  одним: 1,
-  два: 2,
-  две: 2,
-  двух: 2,
-  двум: 2,
-  двумя: 2,
-  три: 3,
-  трех: 3,
-  трем: 3,
-  тремя: 3,
-  четыре: 4,
-  четырех: 4,
-  четырем: 4,
-  четырьмя: 4,
-  пять: 5,
-  пяти: 5,
-  пятью: 5,
-  шесть: 6,
-  шести: 6,
-  шестью: 6,
-  семь: 7,
-  семи: 7,
-  семью: 7,
-  восемь: 8,
-  восьми: 8,
-  восемью: 8,
-  восьмью: 8,
-  девять: 9,
-  девяти: 9,
-  девятью: 9,
-  десять: 10,
-  десяти: 10,
-  десятью: 10,
-  одиннадцать: 11,
-  одиннадцати: 11,
-  двенадцать: 12,
-  двенадцати: 12,
-  тринадцать: 13,
-  тринадцати: 13,
-  четырнадцать: 14,
-  четырнадцати: 14,
-  пятнадцать: 15,
-  пятнадцати: 15,
-  шестнадцать: 16,
-  шестнадцати: 16,
-  семнадцать: 17,
-  семнадцати: 17,
-  восемнадцать: 18,
-  восемнадцати: 18,
-  девятнадцать: 19,
-  девятнадцати: 19,
-  двадцать: 20,
-  двадцати: 20,
-  тридцать: 30,
-  тридцати: 30,
-  сорок: 40,
-  сорока: 40,
-  пятьдесят: 50,
-  пятидесяти: 50,
-  шестьдесят: 60,
-  шестидесяти: 60,
-  семьдесят: 70,
-  семидесяти: 70,
-  восемьдесят: 80,
-  восьмидесяти: 80,
-  девяносто: 90,
-  девяноста: 90,
-  сто: 100,
-  ста: 100,
-  двести: 200,
-  двухсот: 200,
-  триста: 300,
-  трехсот: 300,
-  четыреста: 400,
-  четырехсот: 400,
-  пятьсот: 500,
-  пятисот: 500,
-  шестьсот: 600,
-  шестисот: 600,
-  семьсот: 700,
-  семисот: 700,
-  восемьсот: 800,
-  восьмисот: 800,
-  девятьсот: 900,
-  девятисот: 900,
-  тысяча: 1000,
-  тысячи: 1000,
-  тысяч: 1000,
-  тысяче: 1000,
-  тысячу: 1000,
-  тысячей: 1000,
-  тысячам: 1000,
-  тысячами: 1000,
-  тысячах: 1000,
-  миллион: 1000000,
-  миллиона: 1000000,
-  миллионов: 1000000,
-  миллиону: 1000000,
-  миллионом: 1000000,
-  миллионе: 1000000,
-  миллионы: 1000000,
-  миллиард: 1000000000,
-  миллиарда: 1000000000,
-  миллиардов: 1000000000,
-  миллиарду: 1000000000,
-  миллиардом: 1000000000,
+  ноль: 0, нуль: 0, один: 1, одна: 1, одно: 1, одну: 1, одного: 1, одной: 1,
+  одному: 1, одним: 1, два: 2, две: 2, двух: 2, двум: 2, двумя: 2,
+  три: 3, трех: 3, трем: 3, тремя: 3, четыре: 4, четырех: 4, четырем: 4,
+  четырьмя: 4, пять: 5, пяти: 5, пятью: 5, шесть: 6, шести: 6, шестью: 6,
+  семь: 7, семи: 7, семью: 7, восемь: 8, восьми: 8, восемью: 8, восьмью: 8,
+  девять: 9, девяти: 9, девятью: 9, десять: 10, десяти: 10, десятью: 10,
+  одиннадцать: 11, одиннадцати: 11, двенадцать: 12, двенадцати: 12,
+  тринадцать: 13, тринадцати: 13, четырнадцать: 14, четырнадцати: 14,
+  пятнадцать: 15, пятнадцати: 15, шестнадцать: 16, шестнадцати: 16,
+  семнадцать: 17, семнадцати: 17, восемнадцать: 18, восемнадцати: 18,
+  девятнадцать: 19, девятнадцати: 19, двадцать: 20, двадцати: 20,
+  тридцать: 30, тридцати: 30, сорок: 40, сорока: 40, пятьдесят: 50,
+  пятидесяти: 50, шестьдесят: 60, шестидесяти: 60, семьдесят: 70,
+  семидесяти: 70, восемьдесят: 80, восьмидесяти: 80, девяносто: 90,
+  девяноста: 90, сто: 100, ста: 100, двести: 200, двухсот: 200,
+  триста: 300, трехсот: 300, четыреста: 400, четырехсот: 400,
+  пятьсот: 500, пятисот: 500, шестьсот: 600, шестисот: 600,
+  семьсот: 700, семисот: 700, восемьсот: 800, восьмисот: 800,
+  девятьсот: 900, девятисот: 900, тысяча: 1000, тысячи: 1000, тысяч: 1000,
+  тысяче: 1000, тысячу: 1000, тысячей: 1000, тысячам: 1000, тысячами: 1000,
+  тысячах: 1000, миллион: 1000000, миллиона: 1000000, миллионов: 1000000,
+  миллиону: 1000000, миллионом: 1000000, миллионе: 1000000,
+  миллионы: 1000000, миллиард: 1000000000, миллиарда: 1000000000,
+  миллиардов: 1000000000, миллиарду: 1000000000, миллиардом: 1000000000,
   миллиарде: 1000000000,
 };
 
 const ORDINAL_STEMS: Record<string, number> = {
-  перв: 1,
-  втор: 2,
-  трет: 3,
-  четверт: 4,
-  пят: 5,
-  шест: 6,
-  седьм: 7,
-  восьм: 8,
-  девят: 9,
-  десят: 10,
-  одиннадцат: 11,
-  двенадцат: 12,
-  тринадцат: 13,
-  четырнадцат: 14,
-  пятнадцат: 15,
-  шестнадцат: 16,
-  семнадцат: 17,
-  восемнадцат: 18,
-  девятнадцат: 19,
-  двадцат: 20,
-  тридцат: 30,
-  сороков: 40,
-  пятидесят: 50,
-  шестидесят: 60,
-  семидесят: 70,
-  восьмидесят: 80,
-  девяност: 90,
-  сот: 100,
-  двухсот: 200,
-  трехсот: 300,
-  четырехсот: 400,
-  пятисот: 500,
-  шестисот: 600,
-  семисот: 700,
-  восьмисот: 800,
-  девятисот: 900,
-  тысячн: 1000,
-  миллионн: 1000000,
+  перв: 1, втор: 2, трет: 3, четверт: 4, пят: 5, шест: 6, седьм: 7,
+  восьм: 8, девят: 9, десят: 10, одиннадцат: 11, двенадцат: 12,
+  тринадцат: 13, четырнадцат: 14, пятнадцат: 15, шестнадцат: 16,
+  семнадцат: 17, восемнадцат: 18, девятнадцат: 19, двадцат: 20,
+  тридцат: 30, сороков: 40, пятидесят: 50, шестидесят: 60, семидесят: 70,
+  восьмидесят: 80, девяност: 90, сот: 100, двухсот: 200, трехсот: 300,
+  четырехсот: 400, пятисот: 500, шестисот: 600, семисот: 700,
+  восьмисот: 800, девятисот: 900, тысячн: 1000, миллионн: 1000000,
 };
 
 const ORDINAL_ENDINGS = [
-  "ый",
-  "ий",
-  "ой",
-  "ая",
-  "яя",
-  "ое",
-  "ее",
-  "ого",
-  "его",
-  "ому",
-  "ему",
-  "ом",
-  "ем",
-  "ую",
-  "юю",
-  "ей",
-  "ью",
-  "ья",
-  "ье",
-  "ьем",
-  "ьего",
-  "ьему",
-  "ьей",
+  "ый", "ий", "ой", "ая", "яя", "ое", "ее", "ого", "его", "ому", "ему",
+  "ом", "ем", "ую", "юю", "ей", "ью", "ья", "ье", "ьем", "ьего", "ьему", "ьей",
 ];
 
 const NUMBER_WORDS: Record<string, number> = (() => {
   const map: Record<string, number> = { ...NUMBER_WORD_BASE };
-
   for (const [stem, value] of Object.entries(ORDINAL_STEMS)) {
     for (const ending of ORDINAL_ENDINGS) {
       const word = stem + ending;
       if (!(word in map)) map[word] = value;
     }
   }
-
   return map;
 })();
 
 const NUMBER_SCALES: Record<string, number> = {
-  тысяча: 1000,
-  тысячи: 1000,
-  тысяч: 1000,
-  тысяче: 1000,
-  тысячу: 1000,
-  тысячей: 1000,
-  тысячам: 1000,
-  тысячами: 1000,
-  тысячах: 1000,
-  миллион: 1000000,
-  миллиона: 1000000,
-  миллионов: 1000000,
-  миллиону: 1000000,
-  миллионом: 1000000,
-  миллионе: 1000000,
-  миллионы: 1000000,
-  миллиард: 1000000000,
-  миллиарда: 1000000000,
-  миллиардов: 1000000000,
-  миллиарду: 1000000000,
-  миллиардом: 1000000000,
+  тысяча: 1000, тысячи: 1000, тысяч: 1000, тысяче: 1000, тысячу: 1000,
+  тысячей: 1000, тысячам: 1000, тысячами: 1000, тысячах: 1000,
+  миллион: 1000000, миллиона: 1000000, миллионов: 1000000,
+  миллиону: 1000000, миллионом: 1000000, миллионе: 1000000,
+  миллионы: 1000000, миллиард: 1000000000, миллиарда: 1000000000,
+  миллиардов: 1000000000, миллиарду: 1000000000, миллиардом: 1000000000,
   миллиарде: 1000000000,
 };
 
@@ -952,7 +1072,6 @@ function normalizeRuWord(word: string) {
 
 function convertRussianNumberWordsToDigits(value: string) {
   const tokens = [...value.matchAll(/[а-яё]+/gi)];
-
   if (!tokens.length) return value;
 
   const isNumberWord = (word: string) => word in NUMBER_WORDS;
@@ -1012,7 +1131,6 @@ function convertRussianNumberWordsToDigits(value: string) {
 
     result += value.slice(lastIndex, current.index!);
     result += String(total + group);
-
     lastIndex = end;
     i = j;
   }
@@ -1056,7 +1174,7 @@ function formatSpeechCommands(value: string) {
   result = result.replace(/^[ \t]+/gm, "");
 
   result = result.replace(
-    /(^|[.!?]\s+|\n+)([а-яёa-z])/g,
+    /([.!?]\s+|\n+)([а-яёa-z])/g,
     (_, prefix, letter) => prefix + letter.toUpperCase()
   );
 
@@ -1069,7 +1187,7 @@ function Divider() {
   return (
     <span
       aria-hidden
-      className="mx-0.5 hidden h-5 w-px bg-slate-200 sm:block dark:bg-slate-700"
+      className="mx-0.5 hidden h-4 w-px bg-slate-200 sm:block dark:bg-slate-700"
     />
   );
 }
@@ -1098,7 +1216,7 @@ function ToolButton({
       disabled={disabled}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={`inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-xl px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:min-w-9 sm:px-2.5 sm:text-[12.5px] ${
+      className={`inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:min-w-8 sm:rounded-xl sm:px-2 sm:text-[12px] ${
         active
           ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-300 dark:ring-indigo-500/30"
           : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
@@ -1109,8 +1227,122 @@ function ToolButton({
   );
 }
 
+/* ------------------------ Модалка инструкции ------------------------- */
+
+function HelpModal({
+  isOpen,
+  onClose,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const steps = [
+    {
+      title: "1. Начните диктовку",
+      text: "Нажмите «Начать диктовку» и разрешите браузеру доступ к микрофону. Нужен браузер Chrome или Edge и HTTPS.",
+    },
+    {
+      title: "2. Говорите",
+      text: "Текст появляется в редакторе. Скажите «запятая», «точка», «новый абзац», «открыть кавычки» — знаки подставятся автоматически. Числа можно диктовать словами: «двадцать один» → 21.",
+    },
+    {
+      title: "3. Редактируйте и оформляйте",
+      text: "Выделите фрагмент и нажмите «Ж» (жирный), «Ч» (подчёркивание) или цвет маркера. Кнопка «Форматировать» расставляет пробелы, заглавные буквы и сохраняет имена и города.",
+    },
+    {
+      title: "4. Автосохранение",
+      text: "Документы автоматически сохраняются локально в вашем браузере. Можно вести несколько документов в разделе «Мои документы».",
+    },
+    {
+      title: "5. Экспорт",
+      text: "Скачивайте текст в TXT, Word и PDF. В Word и PDF сохраняются жирный, подчёркивание и цветной маркер.",
+    },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-3 backdrop-blur-sm sm:items-center sm:p-6"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Как пользоваться Voice Pro Online"
+    >
+      <div
+        className="max-h-[85vh] w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl dark:bg-slate-900"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 px-5 py-4">
+          <div>
+            <h3 className="text-[14px] font-semibold text-slate-900 dark:text-slate-100">
+              Как пользоваться
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Короткая инструкция и возможности сервиса.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            aria-label="Закрыть"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="max-h-[70vh] overflow-y-auto px-5 pb-5">
+          <ol className="space-y-2">
+            {steps.map((step) => (
+              <li
+                key={step.title}
+                className="rounded-2xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-800"
+              >
+                <p className="text-[12px] font-semibold text-slate-800 dark:text-slate-200">
+                  {step.title}
+                </p>
+                <p className="mt-0.5 text-[11.5px] leading-5 text-slate-500 dark:text-slate-400">
+                  {step.text}
+                </p>
+              </li>
+            ))}
+          </ol>
+
+          <div className="mt-3 rounded-2xl bg-indigo-50 px-4 py-3 text-[11px] leading-4 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+            <p className="font-semibold">Преимущества</p>
+            <p className="mt-1">
+              Бесплатно и без регистрации · автосохранение в браузере ·
+              несколько документов · экспорт в TXT, Word и PDF · русский и
+              английский языки · тёмная тема · работает как приложение (PWA).
+            </p>
+          </div>
+
+          <p className="mt-3 text-[11px] leading-4 text-slate-400 dark:text-slate-500">
+            Ограничения: голосовой ввод работает в Chrome и Edge; на iOS Safari
+            распознавание нестабильно. Тексты не отправляются на сервер и
+            хранятся локально.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const GHOST_BUTTON =
-  "inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100";
+  "inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-[11.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100";
 
 export default function Home() {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -1129,6 +1361,8 @@ export default function Home() {
   const [formatMessage, setFormatMessage] = useState("");
 
   const [showCommandHints, setShowCommandHints] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isToolbarOpen, setIsToolbarOpen] = useState(true);
 
@@ -1144,6 +1378,10 @@ export default function Home() {
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const recognitionLangRef = useRef<"ru-RU" | "en-US">("ru-RU");
+    const lastSpeechAtRef = useRef<number>(0);
+  const lastEndAtRef = useRef<number>(0);
+  const noSpeechErrorRef = useRef(false);
+  const launchRecognitionRef = useRef<() => void>(() => {});
   const documentsRef = useRef<DocumentItem[]>([]);
   const activeDocumentIdRef = useRef("");
   const shouldListenRef = useRef(false);
@@ -1284,8 +1522,38 @@ export default function Home() {
         !/^[\s.,!?;:…»)\]}]/.test(afterText) &&
         !/\n$/.test(value);
 
+      let adjustedValue = value;
+
+      const trimmedBefore = beforeText.replace(/[\s\u00A0]+$/u, "");
+      const atSentenceStart =
+        trimmedBefore.length === 0 || /[.!?…]$/.test(trimmedBefore);
+      const atLineStart = /\n$/.test(beforeText);
+
+      if (atSentenceStart || atLineStart) {
+        adjustedValue = adjustedValue.replace(/^([а-яёa-z])/, (m) =>
+          m.toUpperCase()
+        );
+      } else {
+        const firstWordMatch = adjustedValue.match(/^[А-Яа-яЁёA-Za-z]+/);
+        const firstWordLower = firstWordMatch
+          ? firstWordMatch[0].toLowerCase()
+          : "";
+
+        const standaloneYa = /^[Яя](?![А-Яа-яЁёA-Za-z])/.test(adjustedValue);
+        const keepCapital =
+          standaloneYa || (firstWordLower && isProperNoun(firstWordLower));
+
+        if (!keepCapital) {
+          adjustedValue = adjustedValue.replace(/^([А-ЯЁA-Z])/, (m) =>
+            m.toLowerCase()
+          );
+        }
+      }
+
       insertion =
-        (needsSpaceBefore ? " " : "") + value + (needsSpaceAfter ? " " : "");
+        (needsSpaceBefore ? " " : "") +
+        adjustedValue +
+        (needsSpaceAfter ? " " : "");
     }
 
     if (selection) {
@@ -1319,7 +1587,6 @@ export default function Home() {
     setFormatBackup(null);
     setFormatMessage("");
 
-    // Автопрокрутка к курсору после вставки
     requestAnimationFrame(() => {
       const currentSelection = window.getSelection();
       if (!currentSelection || currentSelection.rangeCount === 0) return;
@@ -1327,7 +1594,6 @@ export default function Home() {
       const currentRange = currentSelection.getRangeAt(0);
       let rect = currentRange.getBoundingClientRect();
 
-      // Для коллапсированного range в части браузеров rect может быть нулевым
       if (rect.height === 0) {
         const parentEl = currentRange.startContainer.parentElement;
         if (parentEl) {
@@ -1378,14 +1644,16 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let timer: number | undefined;
+
     try {
       const savedDocuments = localStorage.getItem(STORAGE_KEY);
       const savedActiveId = localStorage.getItem(ACTIVE_DOCUMENT_KEY);
 
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme === "dark") {
-  window.setTimeout(() => setIsDarkTheme(true), 0);
-}
+        window.setTimeout(() => setIsDarkTheme(true), 0);
+      }
 
       let parsedDocuments: DocumentItem[] = [];
 
@@ -1436,19 +1704,29 @@ export default function Home() {
       documentsRef.current = parsedDocuments;
       activeDocumentIdRef.current = selectedId;
 
-      setDocuments(parsedDocuments);
-      setActiveDocumentId(selectedId);
+      timer = window.setTimeout(() => {
+        setDocuments(parsedDocuments);
+        setActiveDocumentId(selectedId);
+        setLoaded(true);
+      }, 0);
     } catch {
       const firstDocument = createDocument();
 
       documentsRef.current = [firstDocument];
       activeDocumentIdRef.current = firstDocument.id;
 
-      setDocuments([firstDocument]);
-      setActiveDocumentId(firstDocument.id);
+      timer = window.setTimeout(() => {
+        setDocuments([firstDocument]);
+        setActiveDocumentId(firstDocument.id);
+        setLoaded(true);
+      }, 0);
     }
 
-    setLoaded(true);
+    return () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -1591,11 +1869,13 @@ export default function Home() {
 
       const recordingDocumentId = activeDocumentIdRef.current;
 
-      recognition.onresult = (event) => {
+           recognition.onresult = (event) => {
         if (recognitionRef.current !== recognition) return;
         if (activeDocumentIdRef.current !== recordingDocumentId) return;
 
         restartAttemptsRef.current = 0;
+        lastSpeechAtRef.current = Date.now();
+        noSpeechErrorRef.current = false;
 
         let interimText = "";
 
@@ -1620,9 +1900,17 @@ export default function Home() {
 
         setInterim(interimText);
       };
-
       recognition.onerror = (event) => {
         if (recognitionRef.current !== recognition) return;
+
+        if (event.error === "no-speech") {
+          noSpeechErrorRef.current = true;
+          return;
+        }
+
+        if (event.error === "aborted") {
+          return;
+        }
 
         if (event.error === "not-allowed") {
           shouldListenRef.current = false;
@@ -1643,15 +1931,25 @@ export default function Home() {
         }
       };
 
-      recognition.onend = () => {
+          recognition.onend = () => {
         if (recognitionRef.current !== recognition) return;
 
         recognitionRef.current = null;
+        lastEndAtRef.current = Date.now();
         setInterim("");
 
         if (!shouldListenRef.current) return;
 
-        restartAttemptsRef.current += 1;
+        const sinceSpeech = Date.now() - lastSpeechAtRef.current;
+
+        // Если сессия завершилась из-за тишины — это не сбой,
+        // счётчик перезапусков не увеличиваем.
+        if (noSpeechErrorRef.current || sinceSpeech > SILENCE_RESET_MS) {
+          restartAttemptsRef.current = 0;
+        } else {
+          restartAttemptsRef.current += 1;
+        }
+        noSpeechErrorRef.current = false;
 
         if (restartAttemptsRef.current > MAX_RESTART_ATTEMPTS) {
           shouldListenRef.current = false;
@@ -1673,16 +1971,34 @@ export default function Home() {
 
       setMode("listening");
       setError("");
-    } catch {
+       } catch {
       recognitionRef.current = null;
-      shouldListenRef.current = false;
-      setMode("idle");
-      setError("Не удалось запустить микрофон. Попробуйте ещё раз.");
+
+      if (shouldListenRef.current) {
+        restartAttemptsRef.current += 1;
+
+        if (restartAttemptsRef.current > MAX_RESTART_ATTEMPTS) {
+          shouldListenRef.current = false;
+          setMode("idle");
+          setError("Не удалось запустить микрофон. Попробуйте ещё раз.");
+          return;
+        }
+
+        restartTimerRef.current = window.setTimeout(() => {
+          restartTimerRef.current = null;
+          launchRecognition();
+        }, 600);
+      } else {
+        setMode("idle");
+        setError("Не удалось запустить микрофон. Попробуйте ещё раз.");
+      }
     }
   };
+  launchRecognitionRef.current = launchRecognition;
 
   const startRecording = () => {
     if (!activeDocument) return;
+    trackGoal("start_dictation");
 
     setError("");
     setCopied(false);
@@ -1705,14 +2021,20 @@ export default function Home() {
     setMode("paused");
     setInterim("");
 
-    recognitionRef.current?.stop();
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    try {
+      rec?.stop();
+    } catch {
+      // ignore
+    }
   };
 
   const resumeRecording = () => {
     startRecording();
   };
 
-  const finishRecording = () => {
+   const finishRecording = () => {
     shouldListenRef.current = false;
 
     if (restartTimerRef.current !== null) {
@@ -1723,22 +2045,30 @@ export default function Home() {
     setMode("idle");
     setInterim("");
 
-    recognitionRef.current?.stop();
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    try {
+      rec?.stop();
+    } catch {
+      // ignore
+    }
   };
 
-  // Смена языка диктовки. Если идёт запись — аккуратно перезапускаем.
   const handleLanguageChange = (newLang: "ru-RU" | "en-US") => {
     recognitionLangRef.current = newLang;
     setRecognitionLang(newLang);
 
     if (recognitionRef.current) {
       const wasListening = shouldListenRef.current;
-
-      // Глушим onend, чтобы он не перезапустился со старым языком
       shouldListenRef.current = false;
 
-      recognitionRef.current.abort();
+      const rec = recognitionRef.current;
       recognitionRef.current = null;
+      try {
+        rec.abort();
+      } catch {
+        // ignore
+      }
 
       if (restartTimerRef.current !== null) {
         window.clearTimeout(restartTimerRef.current);
@@ -1755,8 +2085,25 @@ export default function Home() {
       }
     }
   };
+  // Watchdog: если идёт «прослушивание», но активного recognition нет
+  // и таймер перезапуска не запланирован — запускаем заново.
+  useEffect(() => {
+    if (mode !== "listening") return;
 
+    const id = window.setInterval(() => {
+      if (!shouldListenRef.current) return;
+      if (recognitionRef.current) return;
+      if (restartTimerRef.current !== null) return;
+      if (Date.now() - lastEndAtRef.current < 2500) return;
+
+      restartAttemptsRef.current = 0;
+      launchRecognitionRef.current();
+    }, 3000);
+
+    return () => window.clearInterval(id);
+  }, [mode]);
   const addDocument = () => {
+    trackGoal("create_document");
     finishRecording();
 
     const newDocument = createDocument();
@@ -1929,6 +2276,7 @@ export default function Home() {
   };
 
   const formatCurrentText = () => {
+    trackGoal("format_text");
     const editor = editorRef.current;
     if (!editor) return;
 
@@ -1964,6 +2312,7 @@ export default function Home() {
 
   const copyText = async () => {
     if (!plainText.trim()) return;
+    trackGoal("copy_text");
 
     try {
       await navigator.clipboard.writeText(plainText);
@@ -2001,6 +2350,7 @@ export default function Home() {
 
   const downloadText = () => {
     if (!activeDocument || !plainText.trim()) return;
+    trackGoal("download_txt");
 
     const blob = new Blob([plainText], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -2011,6 +2361,7 @@ export default function Home() {
 
   const downloadWord = async () => {
     if (!activeDocument) return;
+    trackGoal("download_word");
 
     const editor = editorRef.current;
     const html = editor ? editor.innerHTML : activeDocument.content;
@@ -2039,6 +2390,7 @@ export default function Home() {
 
   const downloadPdf = async () => {
     if (!activeDocument) return;
+    trackGoal("download_pdf");
 
     const editor = editorRef.current;
     const htmlContent = editor ? editor.innerHTML : activeDocument.content;
@@ -2231,7 +2583,7 @@ export default function Home() {
 
   if (!loaded) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#f5f6fb] text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+      <main className="flex min-h-[100dvh] items-center justify-center bg-[#f5f6fb] text-sm text-slate-500 dark:bg-slate-950 dark:text-slate-400">
         <div className="flex items-center gap-3">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-500 dark:border-slate-700" />
           Загружаем документы...
@@ -2241,17 +2593,17 @@ export default function Home() {
   }
 
   return (
-    <main className="relative min-h-screen bg-[#f5f6fb] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <main className="relative flex min-h-[100dvh] flex-col bg-[#f5f6fb] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.10),transparent_70%)] dark:bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.15),transparent_70%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[360px] bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.10),transparent_70%)] dark:bg-[radial-gradient(70%_100%_at_50%_0%,rgba(99,102,241,0.15),transparent_70%)]"
       />
 
       {/* Шапка */}
-      <header className="sticky top-0 z-20 border-b border-slate-900/[0.06] bg-white/80 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-950/80">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25 sm:h-10 sm:w-10 sm:rounded-2xl sm:shadow-lg">
+      <header className="sticky top-0 z-20 shrink-0 border-b border-slate-900/[0.06] bg-white/80 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-950/80">
+        <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-2 px-3 sm:h-14 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25 sm:h-9 sm:w-9">
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -2259,7 +2611,7 @@ export default function Home() {
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="h-4.5 w-4.5 sm:h-5 sm:w-5"
+                className="h-4 w-4 sm:h-4.5 sm:w-4.5"
               >
                 <rect x="9" y="2" width="6" height="13" rx="3" />
                 <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
@@ -2267,20 +2619,33 @@ export default function Home() {
             </div>
 
             <div className="min-w-0">
-  <h1 className="truncate text-[14px] font-semibold tracking-tight text-slate-900 sm:text-[15px] dark:text-slate-100">
-    Voice <span className="text-indigo-600 dark:text-indigo-400">Pro</span> Online
-  </h1>
-  <p className="truncate text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
-    Голосовой ввод и редактор
-  </p>
-</div>
+              <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-slate-900 sm:text-[14.5px] dark:text-slate-100">
+                Voice <span className="text-indigo-600 dark:text-indigo-400">Pro</span> Online
+              </h1>
+              <p className="hidden truncate text-[10px] text-slate-500 sm:block dark:text-slate-400">
+                Голосовой ввод и редактор
+              </p>
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-100 sm:inline-flex dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <span className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-100 md:inline-flex dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               Автосохранение включено
             </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                trackGoal("feedback_open");
+                setIsFeedbackOpen(true);
+              }}
+              title="Обратная связь"
+              aria-label="Обратная связь"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm text-slate-600 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+            >
+              ✉
+            </button>
 
             <button
               type="button"
@@ -2295,9 +2660,9 @@ export default function Home() {
             <button
               type="button"
               onClick={() => setIsSidebarOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-3.5 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm transition hover:border-indigo-200 hover:text-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-3 sm:py-1.5 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
             >
-              <span className="text-sm leading-none sm:text-base">▤</span>
+              <span className="text-sm leading-none">▤</span>
               <span>Мои документы</span>
               <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 sm:px-2 sm:text-[11px] dark:bg-indigo-500/20 dark:text-indigo-300">
                 {documents.length}
@@ -2308,25 +2673,25 @@ export default function Home() {
       </header>
 
       {/* Рабочая область */}
-      <section className="relative mx-auto w-full max-w-6xl px-3 pb-12 pt-2.5 sm:px-6 sm:pb-14 sm:pt-4 lg:px-8">
-        <div className="mb-2 sm:mb-3">
-          <h2 className="text-[16px] font-semibold tracking-tight text-slate-900 sm:text-[18px] dark:text-slate-100">
+      <section className="relative mx-auto flex w-full max-w-6xl flex-1 flex-col px-3 pb-4 pt-2 sm:px-6 sm:pb-6 sm:pt-3 lg:px-8">
+        <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2 sm:mb-2.5">
+          <h2 className="text-[14px] font-semibold tracking-tight text-slate-900 sm:text-[16px] dark:text-slate-100">
             Рабочее пространство
           </h2>
-          <p className="mt-0.5 text-[11px] text-slate-500 sm:text-[12px] dark:text-slate-400">
+          <p className="text-[10.5px] text-slate-500 sm:text-[11.5px] dark:text-slate-400">
             Диктуйте, оформляйте и сохраняйте тексты — всё остаётся в браузере.
           </p>
         </div>
 
         {/* Редактор */}
-        <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_24px_60px_-32px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/[0.06] sm:rounded-[26px] dark:bg-slate-900 dark:ring-slate-800">
+        <div className="flex flex-col overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_24px_60px_-32px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/[0.06] sm:rounded-[22px] dark:bg-slate-900 dark:ring-slate-800">
           {/* Заголовок редактора и запись */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-4 sm:px-8 sm:py-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-5 sm:py-3">
             <div className="min-w-0">
-              <h3 className="truncate text-[14px] font-semibold text-slate-900 sm:text-[15px] dark:text-slate-100">
+              <h3 className="truncate text-[13.5px] font-semibold text-slate-900 sm:text-[14.5px] dark:text-slate-100">
                 {activeDocument?.title}
               </h3>
-              <p className="mt-0.5 text-[10.5px] text-slate-400 sm:mt-1 sm:text-[11px] dark:text-slate-500">
+              <p className="mt-0.5 text-[10px] text-slate-400 sm:text-[10.5px] dark:text-slate-500">
                 {activeDocument
                   ? `Изменено: ${formatDate(activeDocument.updatedAt)}`
                   : "Выберите документ"}
@@ -2338,7 +2703,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={startRecording}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2 text-[12px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:from-indigo-500 hover:to-indigo-700 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px] sm:shadow-lg sm:shadow-indigo-500/25"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:from-indigo-500 hover:to-indigo-700 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2 sm:text-[12.5px] sm:shadow-lg sm:shadow-indigo-500/25"
                 >
                   <span aria-hidden>🎙</span>
                   Начать диктовку
@@ -2349,7 +2714,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={pauseRecording}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 py-2 text-[12px] font-semibold text-white shadow-sm transition hover:bg-amber-600 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px]"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-sm transition hover:bg-amber-600 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2 sm:text-[12.5px]"
                 >
                   <span aria-hidden>Ⅱ</span>
                   Пауза
@@ -2360,7 +2725,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={resumeRecording}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-2 text-[12px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:to-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-[13px] sm:shadow-lg sm:shadow-indigo-500/25"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-b from-indigo-500 to-indigo-600 px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:to-indigo-700 sm:gap-2 sm:rounded-2xl sm:px-4 sm:py-2 sm:text-[12.5px] sm:shadow-lg sm:shadow-indigo-500/25"
                 >
                   <span aria-hidden>▶</span>
                   Продолжить
@@ -2371,7 +2736,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={finishRecording}
-                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11.5px] font-medium text-slate-600 transition hover:border-rose-200 hover:text-rose-600 sm:rounded-2xl sm:px-3.5 sm:py-2.5 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:border-rose-200 hover:text-rose-600 sm:rounded-2xl sm:px-3 sm:py-2 sm:text-[11.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
                 >
                   Завершить
                 </button>
@@ -2380,7 +2745,7 @@ export default function Home() {
           </div>
 
           {/* Статус записи + переключатель панели */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-900/[0.05] bg-slate-50/70 px-4 py-2 text-[11px] sm:px-8 sm:py-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-900/[0.05] bg-slate-50/70 px-3 py-1.5 text-[10.5px] sm:px-5 sm:text-[11px] dark:border-slate-800 dark:bg-slate-800/50">
             <span
               className={`inline-flex items-center gap-1.5 ${
                 mode === "listening"
@@ -2415,7 +2780,7 @@ export default function Home() {
                 type="button"
                 onClick={() => setIsToolbarOpen((prev) => !prev)}
                 aria-expanded={isToolbarOpen}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 transition hover:border-indigo-200 hover:text-indigo-700 sm:px-2.5 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-indigo-200 hover:text-indigo-700 sm:px-2.5 sm:py-1 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
               >
                 {isToolbarOpen ? "Скрыть панель ▴" : "Знаки и формат ▾"}
               </button>
@@ -2427,7 +2792,7 @@ export default function Home() {
             <div
               role="toolbar"
               aria-label="Оформление текста и знаки препинания"
-              className="flex flex-wrap items-center gap-1 border-b border-slate-900/[0.05] px-3 py-2 sm:px-6 dark:border-slate-800"
+              className="flex flex-wrap items-center gap-1 border-b border-slate-900/[0.05] px-2.5 py-1.5 sm:px-5 dark:border-slate-800"
             >
               <select
                 value={recognitionLang}
@@ -2436,7 +2801,7 @@ export default function Home() {
                 }
                 title="Язык распознавания речи"
                 aria-label="Язык распознавания речи"
-                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 outline-none transition hover:border-indigo-200 sm:h-8 sm:px-2 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                className="h-6 rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] font-medium text-slate-700 outline-none transition hover:border-indigo-200 sm:h-7 sm:px-2 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 <option value="ru-RU">RU</option>
                 <option value="en-US">EN</option>
@@ -2444,7 +2809,7 @@ export default function Home() {
 
               <Divider />
 
-              <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline dark:text-slate-500">
+              <span className="mr-0.5 hidden text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 lg:inline dark:text-slate-500">
                 Формат
               </span>
 
@@ -2454,7 +2819,7 @@ export default function Home() {
                 active={isBoldActive}
                 onClick={() => runFormatCommand("bold")}
               >
-                <span className="text-[13px] font-bold sm:text-[14px]">Ж</span>
+                <span className="text-[12px] font-bold sm:text-[13px]">Ж</span>
                 <span className="hidden xl:inline">Жирный</span>
               </ToolButton>
 
@@ -2464,7 +2829,7 @@ export default function Home() {
                 active={isUnderlineActive}
                 onClick={() => runFormatCommand("underline")}
               >
-                <span className="text-[13px] font-semibold underline decoration-2 underline-offset-2 sm:text-[14px]">
+                <span className="text-[12px] font-semibold underline decoration-2 underline-offset-2 sm:text-[13px]">
                   Ч
                 </span>
                 <span className="hidden xl:inline">Подчеркнуть</span>
@@ -2472,25 +2837,25 @@ export default function Home() {
 
               <Divider />
 
-              <div className="inline-flex h-7 items-center overflow-hidden rounded-lg border border-slate-200 bg-white sm:h-8 dark:border-slate-700 dark:bg-slate-800">
+              <div className="inline-flex h-6 items-center overflow-hidden rounded-lg border border-slate-200 bg-white sm:h-7 dark:border-slate-700 dark:bg-slate-800">
                 <button
                   type="button"
                   onClick={() =>
                     setEditorFontSize((prev) => Math.max(12, prev - 1))
                   }
                   title="Уменьшить шрифт"
-                  className="h-full px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                  className="h-full px-1.5 text-[10.5px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   A−
                 </button>
-                <span className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+                <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
                 <button
                   type="button"
                   onClick={() =>
                     setEditorFontSize((prev) => Math.min(24, prev + 1))
                   }
                   title="Увеличить шрифт"
-                  className="h-full px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                  className="h-full px-1.5 text-[10.5px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   A+
                 </button>
@@ -2498,7 +2863,7 @@ export default function Home() {
 
               <Divider />
 
-              <span className="hidden text-[11px] text-slate-400 sm:inline dark:text-slate-500">
+              <span className="hidden text-[10.5px] text-slate-400 sm:inline dark:text-slate-500">
                 Маркер
               </span>
 
@@ -2510,10 +2875,10 @@ export default function Home() {
                   aria-label={`Выделить цветом: ${item.label}`}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => applyHighlight(item.color)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl transition-colors hover:bg-slate-100 sm:h-9 sm:w-9 dark:hover:bg-slate-800"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-lg transition-colors hover:bg-slate-100 sm:h-7 sm:w-7 sm:rounded-xl dark:hover:bg-slate-800"
                 >
                   <span
-                    className="h-3.5 w-3.5 rounded-md ring-1 ring-slate-900/10 sm:h-4 sm:w-4 dark:ring-slate-100/20"
+                    className="h-3 w-3 rounded ring-1 ring-slate-900/10 sm:h-3.5 sm:w-3.5 dark:ring-slate-100/20"
                     style={{ backgroundColor: item.color }}
                   />
                 </button>
@@ -2521,7 +2886,7 @@ export default function Home() {
 
               <Divider />
 
-              <span className="mr-1 hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400 lg:inline dark:text-slate-500">
+              <span className="mr-0.5 hidden text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 lg:inline dark:text-slate-500">
                 Знаки
               </span>
 
@@ -2535,7 +2900,7 @@ export default function Home() {
                       : `Вставить ${symbol.label}`
                   }
                   onClick={() => insertAtCursor(symbol.value)}
-                  className="h-7 min-w-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[11.5px] font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:h-8 sm:min-w-8 sm:px-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300"
+                  className="h-6 min-w-6 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:h-7 sm:min-w-7 sm:px-2 sm:text-[11.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300"
                 >
                   {symbol.label}
                 </button>
@@ -2544,7 +2909,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => insertAtCursor("\n")}
-                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-8 sm:px-2 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
+                className="h-6 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-7 sm:px-2 sm:text-[10.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
               >
                 ↵ Строка
               </button>
@@ -2552,27 +2917,42 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => insertAtCursor("\n\n")}
-                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10.5px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-8 sm:px-2 sm:text-[11px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
+                className="h-6 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 sm:h-7 sm:px-2 sm:text-[10.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20"
               >
                 Абзац
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShowCommandHints(true)}
-                title="Какие команды произносить для знаков"
-                className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 text-[10.5px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:h-8 sm:gap-1.5 sm:px-2.5 sm:text-[11px] dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
-              >
-                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white sm:h-4 sm:w-4 sm:text-[10px]">
-                  ?
-                </span>
-                Команды
-              </button>
+              <div className="ml-auto flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCommandHints(true)}
+                  title="Какие команды произносить для знаков"
+                  className="inline-flex h-6 items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-100 sm:h-7 sm:gap-1.5 sm:px-2.5 sm:text-[10.5px] dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
+                >
+                  <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-indigo-600 text-[9px] font-bold text-white">
+                    ?
+                  </span>
+                  Команды
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsHelpOpen(true)}
+                  title="Как пользоваться"
+                  aria-label="Как пользоваться"
+                  className="inline-flex h-6 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-600 transition hover:border-indigo-200 hover:text-indigo-700 sm:h-7 sm:gap-1.5 sm:px-2.5 sm:text-[10.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+                >
+                  <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-slate-500 text-[9px] font-bold text-white dark:bg-slate-400 dark:text-slate-900">
+                    ?
+                  </span>
+                  <span className="hidden sm:inline">Инструкция</span>
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Редактор (WYSIWYG) */}
-          <div className="px-4 pb-2 pt-3.5 sm:px-8 sm:pt-6">
+          {/* Редактор (WYSIWYG) — фиксированная высота с внутренней прокруткой */}
+          <div className="flex flex-1 flex-col px-3 pb-1.5 pt-2 sm:px-5 sm:pt-2.5">
             <div
               ref={editorRef}
               contentEditable
@@ -2581,12 +2961,12 @@ export default function Home() {
               data-placeholder="Начните печатать или нажмите «Начать диктовку»..."
               onInput={handleEditorInput}
               style={{ fontSize: `${editorFontSize}px` }}
-              className="voice-editor min-h-[46vh] max-h-[66vh] w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.8] text-slate-800 outline-none sm:min-h-[54vh] sm:max-h-[70vh] sm:leading-[1.85] dark:text-slate-100"
+              className="voice-editor h-[38dvh] min-h-[200px] max-h-[46dvh] w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.65] text-slate-800 outline-none sm:h-[42dvh] sm:min-h-[220px] sm:max-h-[50dvh] sm:leading-[1.75] dark:text-slate-100"
             />
 
             {interim && (
               <p
-                className="mt-3 flex items-center gap-2 text-[13px] text-indigo-500 dark:text-indigo-400"
+                className="mt-1.5 flex items-center gap-2 text-[12px] text-indigo-500 dark:text-indigo-400"
                 aria-live="polite"
               >
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500 dark:bg-indigo-400" />
@@ -2596,13 +2976,13 @@ export default function Home() {
           </div>
 
           {/* Текстовое форматирование + Очистить */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900/[0.05] px-4 py-2.5 sm:px-8 sm:py-3 dark:border-slate-800">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900/[0.05] px-3 py-1.5 sm:px-5 sm:py-2 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={formatCurrentText}
                 disabled={!plainText.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 sm:gap-2 sm:px-3.5 sm:py-2 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1.5 text-[11.5px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-[12px] dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30"
               >
                 ✨ Форматировать
               </button>
@@ -2611,13 +2991,13 @@ export default function Home() {
                 type="button"
                 onClick={undoFormatting}
                 disabled={formatBackup === null}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-[11.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-100"
               >
                 ↶ Отменить
               </button>
 
               {formatMessage && (
-                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10.5px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                   {formatMessage}
                 </span>
               )}
@@ -2627,7 +3007,7 @@ export default function Home() {
               type="button"
               onClick={clearText}
               disabled={!plainText}
-              className="ml-auto inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-medium text-slate-500 transition hover:border-rose-200 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-40 sm:py-2 sm:text-[12px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
+              className="ml-auto inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-500 transition hover:border-rose-200 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-40 sm:rounded-xl sm:px-3 sm:py-1.5 sm:text-[11.5px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-rose-500/40 dark:hover:text-rose-400"
             >
               Очистить
             </button>
@@ -2636,7 +3016,7 @@ export default function Home() {
           {/* Ошибки */}
           {error && (
             <div
-              className="mx-4 mb-3 rounded-2xl bg-rose-50 px-4 py-2.5 text-[12px] text-rose-600 ring-1 ring-rose-100 sm:mx-8 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30"
+              className="mx-3 mb-2 rounded-2xl bg-rose-50 px-3.5 py-2 text-[11.5px] text-rose-600 ring-1 ring-rose-100 sm:mx-5 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30"
               role="alert"
             >
               {error}
@@ -2644,7 +3024,7 @@ export default function Home() {
           )}
 
           {/* Экспорт и действия */}
-          <div className="border-t border-slate-900/[0.05] bg-slate-50/70 px-4 py-3 sm:px-8 sm:py-3.5 dark:border-slate-800 dark:bg-slate-800/50">
+          <div className="border-t border-slate-900/[0.05] bg-slate-50/70 px-3 py-2 sm:px-5 sm:py-2.5 dark:border-slate-800 dark:bg-slate-800/50">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
@@ -2684,9 +3064,118 @@ export default function Home() {
             </div>
           </div>
         </div>
+        {/* SEO-блок: возможности и частые вопросы */}
+        <section
+          className="mt-3 space-y-2 sm:mt-4"
+          aria-label="Возможности и частые вопросы"
+        >
+          <div className="grid gap-2 sm:grid-cols-3">
+            <article className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-900/[0.06] dark:bg-slate-900 dark:ring-slate-800">
+              <h3 className="text-[12px] font-semibold text-slate-900 dark:text-slate-100">
+                Голосовой ввод в браузере
+              </h3>
+              <p className="mt-0.5 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                Распознавание русской и английской речи работает прямо в
+                браузере — устанавливать ничего не нужно.
+              </p>
+            </article>
 
-        <footer className="mt-5 text-center text-[10px] text-slate-400 sm:mt-6 dark:text-slate-500">
-          Voice Pro Online © 2026 · Тексты хранятся локально в вашем браузере
+            <article className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-900/[0.06] dark:bg-slate-900 dark:ring-slate-800">
+              <h3 className="text-[12px] font-semibold text-slate-900 dark:text-slate-100">
+                Автосохранение
+              </h3>
+              <p className="mt-0.5 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                Документы сохраняются локально в браузере. Можно вести
+                несколько документов и переключаться между ними.
+              </p>
+            </article>
+
+            <article className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-900/[0.06] dark:bg-slate-900 dark:ring-slate-800">
+              <h3 className="text-[12px] font-semibold text-slate-900 dark:text-slate-100">
+                Экспорт TXT, Word и PDF
+              </h3>
+              <p className="mt-0.5 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                Скачивайте текст в нужном формате. Жирный, подчёркивание и
+                цветной маркер сохраняются в Word и PDF.
+              </p>
+            </article>
+          </div>
+
+          <div className="rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-900/[0.06] dark:bg-slate-900 dark:ring-slate-800">
+            <h2 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+              Частые вопросы
+            </h2>
+
+            <div className="mt-1.5 space-y-1.5">
+              <details className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800">
+                <summary className="cursor-pointer text-[11.5px] font-medium text-slate-800 dark:text-slate-200">
+                  Нужна ли регистрация?
+                </summary>
+                <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                  Нет. Сервис бесплатный и работает без регистрации. Все
+                  документы хранятся только в вашем браузере.
+                </p>
+              </details>
+
+              <details className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800">
+                <summary className="cursor-pointer text-[11.5px] font-medium text-slate-800 dark:text-slate-200">
+                  Куда попадают мои тексты?
+                </summary>
+                <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                  Тексты не отправляются на сервер и хранятся в localStorage
+                  вашего браузера. При очистке данных сайта они удаляются.
+                </p>
+              </details>
+
+              <details className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800">
+                <summary className="cursor-pointer text-[11.5px] font-medium text-slate-800 dark:text-slate-200">
+                  В каких браузерах работает диктовка?
+                </summary>
+                <p className="mt-1 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+                  Лучше всего в Chrome и Edge на компьютере и Android. В Safari
+                  на iOS распознавание работает нестабильно.
+                </p>
+              </details>
+            </div>
+          </div>
+        </section>
+                <footer className="mt-auto space-y-1 pt-3 text-center text-[10px] text-slate-400 sm:pt-4 dark:text-slate-500">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+            <button
+              type="button"
+              onClick={() => setIsHelpOpen(true)}
+              className="underline-offset-2 transition hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+            >
+              Как пользоваться
+            </button>
+            <Link
+              href="/privacy/"
+              className="underline-offset-2 transition hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+            >
+              Политика конфиденциальности
+            </Link>
+            <Link
+              href="/terms/"
+              className="underline-offset-2 transition hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+            >
+              Пользовательское соглашение
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                trackGoal("feedback_open");
+                setIsFeedbackOpen(true);
+              }}
+              className="underline-offset-2 transition hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+            >
+              Обратная связь
+            </button>
+          </div>
+
+          <p>
+            Voice Pro Online © 2026 · Тексты хранятся локально в вашем
+            браузере · Сервис предоставляется «как есть»
+          </p>
         </footer>
       </section>
 
@@ -2929,6 +3418,13 @@ export default function Home() {
           </div>
         </div>
       )}
+
+      <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
+
+      <FeedbackModal
+        isOpen={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+      />
     </main>
   );
 }
