@@ -61,6 +61,10 @@ export const metadata: Metadata = {
       "Бесплатная диктовка и редактор текста в браузере. Экспорт в TXT, Word, PDF.",
     images: ["/icon-512.png"],
   },
+  verification: {
+    google: "3CXiW5Vzxur-2JT4NxvgP72n5KZSwqPLnPlDK8lVrzQ",
+    yandex: "b7614b6f997fe6b6",
+  },
 };
 
 export const viewport: Viewport = {
