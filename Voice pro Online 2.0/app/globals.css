@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f5f6fb;
+  --foreground: #0f172a;
+}
+
+.dark {
+  --background: #020617;
+  --foreground: #f8fafc;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Подстраховка тёмной темы на весь документ */
+html.dark,
+html.dark body,
+.dark body {
+  background-color: #020617;
+  color: #f8fafc;
+}
+
+/* ---------- Редактор Voice Pro ---------- */
+
+.voice-editor:focus {
+  outline: none;
+}
+
+.voice-editor p {
+  margin: 0 0 0.6em 0;
+}
+
+.voice-editor p:last-child {
+  margin-bottom: 0;
+}
+
+.voice-editor mark {
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.voice-editor::selection,
+.voice-editor *::selection {
+  background-color: #c7d2fe;
+  color: #1e1b4b;
+}
+
+.dark .voice-editor::selection,
+.dark .voice-editor *::selection {
+  background-color: #4338ca;
+  color: #e0e7ff;
+}
+
+/* Плейсхолдер TipTap */
+.voice-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94a3b8;
+  pointer-events: none;
+  height: 0;
+}
+
+.dark .voice-editor p.is-editor-empty:first-child::before {
+  color: #64748b;
+}
+
+/* Скроллбар */
+.voice-editor {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.voice-editor::-webkit-scrollbar {
+  width: 8px;
+}
+
+.voice-editor::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.voice-editor::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dark .voice-editor {
+  scrollbar-color: #334155 transparent;
+}
+
+.dark .voice-editor::-webkit-scrollbar-thumb {
+  background: #334155;
+}
