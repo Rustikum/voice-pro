@@ -9,12 +9,16 @@ import { useTheme } from "@/hooks/useTheme";
 import { useTiptapEditor } from "@/hooks/editor/useTiptapEditor";
 import { useEditorFormatting } from "@/hooks/editor/useEditorFormatting";
 import { useSpeechRecognition } from "@/hooks/speech/useSpeechRecognition";
+import { useAiLimit } from "@/hooks/useAILimit";
+import { useDynamicFavicon } from "@/hooks/useDynamicFavicon";
 
 import { DocumentsSidebar } from "@/components/documents/DocumentsSidebar";
 import { EditorToolbar } from "@/components/editor/EditorToolbar";
+import { AiToolbar } from "@/components/editor/AiToolbar";
 import { RichEditor } from "@/components/editor/RichEditor";
 import { HelpModal } from "@/components/modals/HelpModal";
 import FeedbackModal from "@/components/FeedbackModal";
+import { Logo } from "@/components/ui/Logo";
 
 import { insertSpeechText } from "@/lib/editor/insertSpeechText";
 import { SPEECH_COMMAND_HINTS } from "@/lib/editor/constants";
@@ -23,10 +27,10 @@ import { createDocxBlob } from "@/lib/documents/exportDocx";
 import { exportPdf } from "@/lib/documents/exportPdf";
 import { triggerDownload } from "@/lib/documents/download";
 import { formatDate, safeFileName } from "@/lib/documents/model";
-import { htmlToPlainText } from "@/lib/text/htmlText";
+import { htmlToPlainText, plainTextToHtml } from "@/lib/text/htmlText";
 import { trackGoal } from "@/lib/analytics";
-import { Logo } from "@/components/ui/Logo";
-import { useDynamicFavicon } from "@/hooks/useDynamicFavicon";
+import { improveText, AiRequestError } from "@/lib/ai/client";
+import type { AiMode } from "@/lib/ai/types";
 
 const FAQ_ITEMS = [
   {
@@ -34,24 +38,24 @@ const FAQ_ITEMS = [
     a: "Нет. Сервис бесплатный и работает без регистрации. Все документы хранятся только в вашем браузере.",
   },
   {
+    q: "Что умеет ИИ-помощник?",
+    a: "Переписывает текст в деловом или разговорном стиле без изменения смысла, проверяет орфографию и пунктуацию, переводит на английский. Бесплатно доступно до 10 запросов в день.",
+  },
+  {
     q: "Куда попадают мои тексты?",
-    a: "Тексты не отправляются на сервер и хранятся в localStorage вашего браузера. При очистке данных сайта они удаляются.",
+    a: "Тексты хранятся в localStorage вашего браузера. При использовании ИИ-функций текст отправляется провайдеру модели для обработки и не сохраняется на наших серверах.",
   },
   {
     q: "В каких браузерах работает диктовка?",
     a: "Лучше всего в Chrome и Edge на компьютере и Android. В Safari на iOS распознавание работает нестабильно.",
   },
-  {
-    q: "Что делать, если микрофон «завис»?",
-    a: "Нажмите «Остановить диктовку», затем снова «Начать диктовку». При обрыве связи распознавание перезапускается автоматически до 15 попыток.",
+   {
+    q: "Можно ли отменить действие ИИ?",
+    a: "Да. После обработки текста ИИ нажмите «Отменить» — вернётся исходный текст.",
   },
   {
     q: "Сохраняется ли форматирование при экспорте?",
     a: "В TXT — только чистый текст. В Word и PDF сохраняются жирный, подчёркивание и цветной маркер.",
-  },
-  {
-    q: "Можно ли отменить случайное действие?",
-    a: "Да. Кнопка «Отменить» рядом с «Форматировать» или Ctrl+Z возвращает последнее действие: удаление, вставку или форматирование.",
   },
 ];
 
@@ -82,6 +86,8 @@ export default function Home() {
     setEditorFontSize,
   } = useTheme();
 
+  const { remaining, limit, setRemaining, setLimit } = useAiLimit();
+
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -92,6 +98,8 @@ export default function Home() {
   const [recognitionLang, setRecognitionLang] = useState<"ru-RU" | "en-US">(
     "ru-RU"
   );
+  const [aiLoading, setAiLoading] = useState<AiMode | null>(null);
+  const [aiError, setAiError] = useState("");
 
   const copyTimerRef = useRef<number | null>(null);
   const saveFlashTimerRef = useRef<number | null>(null);
@@ -146,6 +154,9 @@ export default function Home() {
     },
   });
 
+  const isListening = speech.mode === "listening";
+  useDynamicFavicon(isListening);
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -158,9 +169,7 @@ export default function Home() {
   }, []);
 
   const plainText = activeDocument?.text ?? "";
-  const combinedError = speech.error || docsError;
-  const isListening = speech.mode === "listening";
-  useDynamicFavicon(isListening);
+  const combinedError = speech.error || docsError || aiError;
 
   const handleToggleRecording = () => {
     if (isListening) {
@@ -178,6 +187,7 @@ export default function Home() {
     addDocument();
     formatting.clearFormatState();
     setCopied(false);
+    setAiError("");
   };
 
   const handleSelectDocument = (id: string) => {
@@ -186,6 +196,7 @@ export default function Home() {
     selectDocument(id);
     formatting.clearFormatState();
     setCopied(false);
+    setAiError("");
   };
 
   const handleDeleteDocument = (id: string) => {
@@ -228,6 +239,7 @@ export default function Home() {
     currentEditor.commands.setContent("", { emitUpdate: true });
     formatting.clearFormatState();
     setDocsError("");
+    setAiError("");
     setCopied(false);
   };
 
@@ -290,6 +302,44 @@ export default function Home() {
     formatting.clearFormatState();
   };
 
+  const handleAiApply = async (mode: AiMode) => {
+    const currentEditor = editorRef.current;
+    if (!currentEditor) return;
+
+    const text = currentEditor.getText();
+    if (!text.trim()) {
+      setAiError("Сначала введите или надиктуйте текст.");
+      return;
+    }
+
+    setAiLoading(mode);
+    setAiError("");
+
+    try {
+      const res = await improveText(text, mode);
+
+      if (res.result && res.result.trim()) {
+        const html = plainTextToHtml(res.result);
+        formattingRef.current?.applyExternalChange(
+          html,
+          "Текст обработан ИИ. Можно отменить кнопкой «Отменить»."
+        );
+        trackGoal("ai_improve");
+        setRemaining(res.remaining);
+        setLimit(res.limit);
+      } else {
+        setAiError("ИИ не вернул результат. Попробуйте ещё раз.");
+      }
+    } catch (err: unknown) {
+      const e = err as AiRequestError;
+      setAiError(e?.message || "Не удалось обработать текст.");
+      if (typeof e?.remaining === "number") setRemaining(e.remaining);
+      if (typeof e?.limit === "number") setLimit(e.limit);
+    } finally {
+      setAiLoading(null);
+    }
+  };
+
   const wordsCount = plainText.trim()
     ? plainText.trim().split(/\s+/).length
     : 0;
@@ -301,14 +351,14 @@ export default function Home() {
         <div className="mx-auto flex h-full max-w-6xl items-center gap-1 px-2.5 sm:gap-2 sm:px-4">
           <div className="mr-auto flex min-w-0 items-center gap-2">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/30 sm:h-8 sm:w-8 sm:rounded-xl">
-  <Logo className="h-4 w-4 sm:h-5 sm:w-5" />
-</div>
+              <Logo className="h-4 w-4 sm:h-5 sm:w-5" />
+            </div>
             <div className="min-w-0">
               <h1 className="truncate text-[12.5px] font-bold leading-tight sm:text-[14px]">
                 Voice Pro Online
               </h1>
               <p className="hidden text-[10px] leading-tight text-slate-500 sm:block dark:text-slate-400">
-                Голосовой ввод и редактор
+                Голосовой ввод и ИИ-редактор
               </p>
             </div>
           </div>
@@ -375,11 +425,10 @@ export default function Home() {
 
       <main className="mx-auto w-full max-w-6xl px-2.5 py-2.5 sm:px-4 sm:py-4">
         <p className="mb-2 text-center text-[10.5px] text-slate-500 sm:mb-3 sm:text-[12px] dark:text-slate-400">
-          Диктуйте, оформляйте и сохраняйте тексты — всё остаётся в браузере.
+          Диктуйте, улучшайте с ИИ и сохраняйте тексты — всё остаётся в браузере.
         </p>
 
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg shadow-slate-200/40 sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900/90 dark:shadow-black/30">
-          {/* Верх: документ + кнопка диктовки */}
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-2.5 py-2 sm:px-4 sm:py-2.5 dark:border-slate-800">
             <div className="min-w-0 flex-1">
               <h3 className="truncate text-[12.5px] font-semibold sm:text-[14px]">
@@ -415,7 +464,6 @@ export default function Home() {
             </button>
           </div>
 
-          {/* Статус */}
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/60 px-2.5 py-1 text-[10px] text-slate-500 sm:px-4 sm:py-1.5 sm:text-[11px] dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5 truncate">
               <span
@@ -445,17 +493,26 @@ export default function Home() {
           </div>
 
           {isToolbarOpen && (
-            <EditorToolbar
-              editor={editor}
-              lang={recognitionLang}
-              onLangChange={setRecognitionLang}
-              fontSize={editorFontSize}
-              onFontSizeChange={setEditorFontSize}
-              onInsertSymbol={handleInsertSymbol}
-              onToggleHints={() => setShowCommandHints((v) => !v)}
-              showHints={showCommandHints}
-              onOpenHelp={() => setIsHelpOpen(true)}
-            />
+            <>
+              <EditorToolbar
+                editor={editor}
+                lang={recognitionLang}
+                onLangChange={setRecognitionLang}
+                fontSize={editorFontSize}
+                onFontSizeChange={setEditorFontSize}
+                onInsertSymbol={handleInsertSymbol}
+                onToggleHints={() => setShowCommandHints((v) => !v)}
+                showHints={showCommandHints}
+                onOpenHelp={() => setIsHelpOpen(true)}
+              />
+              <AiToolbar
+                onApply={handleAiApply}
+                isLoading={aiLoading}
+                disabled={!plainText.trim() || isListening}
+                remaining={remaining}
+                limit={limit}
+              />
+            </>
           )}
 
           {showCommandHints && (
@@ -485,18 +542,7 @@ export default function Home() {
             />
           )}
 
-          {/* Форматирование / отмена / очистить */}
-          <div className="grid grid-cols-3 gap-1.5 border-t border-slate-200 bg-slate-50/60 px-2.5 py-1.5 sm:flex sm:items-center sm:gap-2 sm:px-4 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900/40">
-            <button
-              type="button"
-              onClick={formatting.formatAll}
-              disabled={!plainText.trim()}
-              className={GHOST_BUTTON}
-            >
-              <span className="sm:hidden">✨ Формат</span>
-              <span className="hidden sm:inline">✨ Форматировать</span>
-            </button>
-
+                   <div className="grid grid-cols-2 gap-1.5 border-t border-slate-200 bg-slate-50/60 px-2.5 py-1.5 sm:flex sm:items-center sm:gap-2 sm:px-4 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900/40">
             <button
               type="button"
               onClick={formatting.undo}
@@ -517,13 +563,12 @@ export default function Home() {
             </button>
 
             {formatting.formatMessage && (
-              <span className="col-span-3 text-[10px] text-indigo-600 sm:col-span-1 sm:ml-1 sm:text-[11px] dark:text-indigo-400">
+              <span className="col-span-2 text-[10px] text-indigo-600 sm:col-span-1 sm:ml-1 sm:text-[11px] dark:text-indigo-400">
                 {formatting.formatMessage}
               </span>
             )}
           </div>
 
-          {/* Копирование и экспорт */}
           <div className="grid grid-cols-4 gap-1.5 border-t border-slate-200 px-2.5 py-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:px-4 sm:py-3 dark:border-slate-800">
             <button
               type="button"
@@ -569,7 +614,6 @@ export default function Home() {
           </div>
         </section>
 
-        {/* Карточки преимуществ */}
         <section className="mt-3 grid gap-2 sm:mt-4 sm:grid-cols-3 sm:gap-3">
           <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:rounded-2xl sm:p-3.5 dark:border-slate-800 dark:bg-slate-900/80">
             <h3 className="text-[11.5px] font-semibold sm:text-[12.5px]">
@@ -582,25 +626,24 @@ export default function Home() {
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:rounded-2xl sm:p-3.5 dark:border-slate-800 dark:bg-slate-900/80">
             <h3 className="text-[11.5px] font-semibold sm:text-[12.5px]">
-              Автосохранение и документы
+              ИИ-помощник
             </h3>
             <p className="mt-1 text-[10.5px] leading-4 text-slate-500 sm:text-[11px] sm:leading-5 dark:text-slate-400">
-              Документы сохраняются локально в браузере. Можно вести несколько
-              документов и переключаться между ними.
+              Деловой и разговорный стиль, проверка орфографии и перевод на
+              английский — до 10 запросов в день бесплатно.
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:rounded-2xl sm:p-3.5 dark:border-slate-800 dark:bg-slate-900/80">
             <h3 className="text-[11.5px] font-semibold sm:text-[12.5px]">
-              Экспорт TXT, Word и PDF
+              Экспорт и автосохранение
             </h3>
             <p className="mt-1 text-[10.5px] leading-4 text-slate-500 sm:text-[11px] sm:leading-5 dark:text-slate-400">
-              Скачивайте текст в нужном формате. Жирный, подчёркивание и
-              цветной маркер сохраняются в Word и PDF.
+              Документы хранятся локально в браузере. Экспорт в TXT, Word и PDF
+              с сохранением форматирования.
             </p>
           </div>
         </section>
 
-        {/* FAQ */}
         <section className="mt-3 rounded-xl border border-slate-200 bg-white p-3 sm:mt-4 sm:rounded-2xl sm:p-4 dark:border-slate-800 dark:bg-slate-900/80">
           <h3 className="mb-2 text-[12.5px] font-semibold sm:mb-2.5 sm:text-[13.5px]">
             Частые вопросы

@@ -1,21 +1,15 @@
-import { NextResponse } from "next/server";
-import OpenAI from "openai";
+import { NextRequest, NextResponse } from "next/server";
+import { callAiWithFallback, PROMPTS } from "@/lib/ai/router";
+import {
+  buildSetCookieHeader,
+  getLimitForPlan,
+  getLimitStateFromRequest,
+} from "@/lib/ai/limits";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const PROMPTS: Record<string, string> = {
-  business:
-    "Перепиши текст в официально-деловом стиле, сохранив смысл и все факты. Не добавляй новую информацию и не удаляй существующую. Не меняй порядок мыслей. Верни только переработанный текст без пояснений и без кавычек.",
-  casual:
-    "Перепиши текст в разговорном, дружелюбном стиле, сохранив смысл и все факты. Не добавляй новую информацию и не удаляй существующую. Не меняй порядок мыслей. Верни только переработанный текст без пояснений и без кавычек.",
-  grammar:
-    "Исправь орфографические, пунктуационные и грамматические ошибки. Не меняй стиль, не перефразируй, не добавляй и не удаляй смысл. Верни только исправленный текст без пояснений и без кавычек.",
-  translate_en:
-    "Переведи текст на английский язык, сохранив смысл, стиль и структуру абзацев. Верни только перевод без пояснений и без кавычек.",
-};
-
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { text, mode } = body as { text?: string; mode?: string };
@@ -38,68 +32,45 @@ export async function POST(request: Request) {
       );
     }
 
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "ИИ-сервис не настроен: отсутствует OPENAI_API_KEY" },
-        { status: 503 }
-      );
-    }
+    const state = getLimitStateFromRequest(request);
+    const limit = getLimitForPlan(state.plan);
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: process.env.OPENAI_BASE_URL || undefined,
-      defaultHeaders: {
-        "HTTP-Referer": "https://voiceproonline.ru",
-        "X-Title": "Voice Pro Online",
-      },
-    });
-
-    const completion = await client.chat.completions.create({
-      model: process.env.AI_MODEL || "google/gemma-4-31b-it:free",
-      messages: [
-        { role: "system", content: PROMPTS[mode] },
-        { role: "user", content: text },
-      ],
-      max_tokens: 4000,
-    });
-
-    const result = completion.choices[0]?.message?.content?.trim() || "";
-
-    if (!result) {
-      return NextResponse.json(
-        { error: "ИИ не вернул результат" },
-        { status: 502 }
-      );
-    }
-
-    return NextResponse.json({ result });
-  } catch (error: unknown) {
-    const err = error as {
-      status?: number;
-      message?: string;
-      error?: { message?: string; code?: number };
-    };
-
-    console.error("AI route error:", {
-      status: err?.status,
-      message: err?.message,
-      providerError: err?.error,
-    });
-
-    if (err?.status === 429 || err?.error?.code === 429) {
+    if (state.count >= limit) {
       return NextResponse.json(
         {
           error:
-            "Бесплатная модель временно перегружена. Попробуйте через несколько секунд.",
+            "Дневной лимит ИИ исчерпан. Попробуйте снова через 24 часа.",
+          remaining: 0,
+          limit,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: { "Set-Cookie": buildSetCookieHeader(state) },
+        }
       );
     }
 
+    const { result, provider, model } = await callAiWithFallback(mode, text);
+
+    const nextState = { ...state, count: state.count + 1 };
+    const remaining = Math.max(0, limit - nextState.count);
+
+    console.log(`AI used: ${provider}/${model} (${nextState.count}/${limit})`);
+
     return NextResponse.json(
-      { error: "Ошибка обработки текста" },
-      { status: 500 }
+      { result, remaining, limit },
+      { headers: { "Set-Cookie": buildSetCookieHeader(nextState) } }
+    );
+  } catch (error: unknown) {
+    const e = error as { message?: string };
+    console.error("AI route error:", e?.message || error);
+
+    return NextResponse.json(
+      {
+        error:
+          "Не удалось обработать текст. Бесплатные модели могут быть временно недоступны — попробуйте через минуту.",
+      },
+      { status: 503 }
     );
   }
 }
